@@ -1014,7 +1014,22 @@ const EARBUDS_PATTERN = /\b(?:ear\s?buds?|in[- ]ear(?:\s+headphones?)?|ear\s?pod
 const HEADPHONE_BAND_PATTERN = /\b(?:on[- ]ear|over[- ]ear|around[- ]ear|airpods\s+max)\b|накладн\p{L}*|полноразмерн\p{L}*/iu;
 const WIRED_PATTERN = /\b(?:wired|corde[d]|3[.,]5\s?mm(?:\s+(?:plug|jack))?)\b|(?<!бе[сз])проводн\p{L}*/iu;
 const WIRELESS_PATTERN = /\b(?:wireless|bluetooth|tws)\b|бе[сз]проводн\p{L}*|inal[aá]mbric[oa]s?|sans fil|kabellos/iu;
-const STOCK_REQUEST_PATTERN = /\b(?:in[- ]stock|available now)\b|в наличии/iu;
+const STOCK_REQUEST_PATTERN = /\b(?:in[- ]stock|available now|en stock|auf lager)\b|в наличии/iu;
+const DISTINCT_RETAILERS_PATTERN = /\b(?:different|distinct|separate)\s+(?:[a-z]{2}\s+)?(?:stores?|shops?|retailers?)\b|разн\p{L}*\s+магазин\p{L}*/iu;
+const STOCK_OPTIONAL_PATTERN = /\b(?:unconfirmed availability|unknown stock|stock (?:is )?optional|availability (?:does not|doesn't) matter)\b|(?:наличие неважно|без подтверждения наличия)/iu;
+const ANC_OPTIONAL_PATTERN = /\b(?:without|no)\s+(?:anc|active[-\s]+noise[-\s]+cancell?ation)\b|без\s+(?:anc|активн\p{L}*\s+шумоподавлен\p{L}*)/iu;
+const FREE_SHIPPING_PATTERN = /\b(?:free shipping|free delivery|livraison gratuite|envío gratis|kostenloser versand)\b|бесплатн\p{L}*\s+доставк\p{L}*/iu;
+const BUDGET_CLEAR_PATTERN = /\b(?:no (?:price|budget) limit|no budget cap|unlimited budget|any price|remove (?:the |my )?budget)\b|без ограничени\p{L}* (?:по цене|бюджета)|бюджет (?:больше )?не ограничен/iu;
+
+function requestedStock(value) {
+  if (STOCK_OPTIONAL_PATTERN.test(value)) return "optional";
+  return STOCK_REQUEST_PATTERN.test(value) ? "required" : "";
+}
+
+function requestedAnc(value) {
+  if (ANC_OPTIONAL_PATTERN.test(value)) return "without";
+  return ACTIVE_NOISE_CANCELLATION_REQUEST_PATTERN.test(value) ? "required" : "";
+}
 const IN_STOCK_PATTERN = /^(?:in[ _-]?stock|available(?: now)?|en stock|disponible|auf lager|lieferbar|в наличии)$/iu;
 const OUT_OF_STOCK_PATTERN = /out[ _-]of[ _-]stock|sold[ _-]out|unavailable|pre[- ]?order|agotado|épuisé|nicht verfügbar|нет в наличии/iu;
 
@@ -1072,19 +1087,29 @@ function matchesExplicitConstraints(candidate, request, latestRequest = "") {
       EARBUDS_PATTERN.test(title)) return false;
   if (WIRELESS_PATTERN.test(connection) && !WIRED_PATTERN.test(connection) &&
       WIRED_PATTERN.test(title) && !WIRELESS_PATTERN.test(title)) return false;
+  if (WIRED_PATTERN.test(connection) && !WIRELESS_PATTERN.test(connection) &&
+      WIRELESS_PATTERN.test(title) && !WIRED_PATTERN.test(title)) return false;
   const availability = clean(candidate?.availability);
   if (OUT_OF_STOCK_PATTERN.test(availability)) return false;
-  if (STOCK_REQUEST_PATTERN.test(`${latestRequest} ${requested}`) &&
+  if ((requestedStock(latestRequest) || requestedStock(requested)) === "required" &&
       !IN_STOCK_PATTERN.test(availability)) return false;
+  if (FREE_SHIPPING_PATTERN.test(`${latestRequest} ${requested}`)) {
+    const shipping = number(candidate?.shipping_cost, null);
+    if (shipping !== 0 && (shipping != null || !FREE_SHIPPING_PATTERN.test(candidate?.delivery || ""))) {
+      return false;
+    }
+  }
 
-  if (!matchesCondition(candidate, requestedCondition(latestRequest) || requestedCondition(requested))) {
+  const condition = requestedCondition(latestRequest) || requestedCondition(requested);
+  if (!matchesCondition(candidate, condition)) {
     return false;
   }
-  if (
-    (ACTIVE_NOISE_CANCELLATION_REQUEST_PATTERN.test(latestRequest) ||
-      ACTIVE_NOISE_CANCELLATION_REQUEST_PATTERN.test(requested)) &&
-    !ACTIVE_NOISE_CANCELLATION_PRODUCT_PATTERN.test(title)
-  ) return false;
+  if (condition === "new" &&
+      /\b(?:only new|new only|brand[- ]new only)\b|только\s+нов\p{L}*/iu.test(latestRequest) &&
+      !/\b(?:new|factory sealed)\b|нов\p{L}*/iu.test(`${title} ${candidate?.condition || ""}`)) return false;
+  const anc = requestedAnc(latestRequest) || requestedAnc(requested);
+  const hasAnc = ACTIVE_NOISE_CANCELLATION_PRODUCT_PATTERN.test(title) && !ANC_OPTIONAL_PATTERN.test(title);
+  if ((anc === "required" && !hasAnc) || (anc === "without" && hasAnc)) return false;
   if (/\bnintendo\s+switch\b/i.test(requested) && !/\bnintendo\s+switch\b/i.test(identity)) {
     return false;
   }
@@ -1582,6 +1607,9 @@ function retailerSearchQuery(value) {
 const EMPTY_SHOPPING_MISSION = Object.freeze({
   product_type: "",
   condition: "",
+  stock: "",
+  anc: "",
+  free_shipping: false,
   brands: [],
   use_case: "",
   season: "",
@@ -1683,6 +1711,9 @@ function missionFromText(value) {
   return {
     ...EMPTY_SHOPPING_MISSION,
     condition: requestedCondition(text),
+    stock: requestedStock(text),
+    anc: requestedAnc(text),
+    free_shipping: FREE_SHIPPING_PATTERN.test(text),
     product_type: productType,
     brands,
     use_case: isComparisonRequest(text)
@@ -1726,6 +1757,9 @@ function normalizeShoppingMission(value) {
   }
   return {
     condition: ["new", "non_new"].includes(value.condition) ? value.condition : "",
+    stock: ["required", "optional"].includes(value.stock) ? value.stock : "",
+    anc: ["required", "without"].includes(value.anc) ? value.anc : "",
+    free_shipping: value.free_shipping === true,
     product_type: normalizedProductType(value.product_type).slice(0, 60),
     brands: normalizedMissionBrands(value.brands),
     use_case: clean(value.use_case).slice(0, 100),
@@ -1792,6 +1826,9 @@ function mergeShoppingMission(currentValue, modelPatch, latestRequest, startsNew
   const explicitBrands = extracted.brands.length ? extracted.brands : model.brands;
   return normalizeShoppingMission({
     condition: extracted.condition || model.condition || base.condition,
+    stock: extracted.stock || base.stock,
+    anc: extracted.anc || base.anc,
+    free_shipping: extracted.free_shipping || base.free_shipping,
     product_type: keepCurrentProduct
       ? base.product_type
       : latestProductType || base.product_type,
@@ -1805,8 +1842,8 @@ function mergeShoppingMission(currentValue, modelPatch, latestRequest, startsNew
     market: extracted.market || model.market || base.market,
     preferred_retailer:
       extracted.preferred_retailer || model.preferred_retailer || base.preferred_retailer,
-    budget_max: extracted.budget_max || model.budget_max || base.budget_max,
-    budget_min: extracted.budget_min || model.budget_min || base.budget_min,
+    budget_max: BUDGET_CLEAR_PATTERN.test(latestRequest) ? 0 : extracted.budget_max || model.budget_max || base.budget_max,
+    budget_min: BUDGET_CLEAR_PATTERN.test(latestRequest) ? 0 : extracted.budget_min || model.budget_min || base.budget_min,
     query_terms: [
       ...base.query_terms,
       ...extracted.query_terms,
@@ -1831,6 +1868,10 @@ function shoppingMissionText(missionValue, fallback = "") {
   if (mission.budget_max) parts.push(`under ${mission.budget_max}`);
   if (mission.budget_min) parts.push(`over ${mission.budget_min}`);
   if (mission.query_terms.length) parts.push(mission.query_terms.join(" "));
+  if (mission.stock === "required") parts.push("in stock");
+  if (mission.stock === "optional") parts.push("unconfirmed availability allowed");
+  if (mission.anc) parts.push(mission.anc === "without" ? "without ANC" : "with ANC");
+  if (mission.free_shipping) parts.push("free shipping");
   const condition = mission.condition || requestedCondition(fallback);
   if (condition) parts.push(condition === "non_new" ? "used or refurbished" : "new");
   return clean(parts.join(" ")) || clean(fallback);
@@ -2461,7 +2502,10 @@ function requestedMarketCode(value, fallback = "us") {
 function responseLanguage(message, fallback = "en") {
   const value = String(message || "").toLocaleLowerCase();
   if (/[\u0400-\u04ff]/u.test(value)) return "ru";
-  if (/[\u0259ğışüöç]/u.test(value) || /\b(?:salam|mən|istəyirəm|tap|qiymət|qulaqcıq|zəhmət|hansı|neçə)\b/u.test(value)) return "az";
+  if (/[əğış]/u.test(value) || /\b(?:salam|mən|istəyirəm|tap|qiymət|qulaqcıq|zəhmət|hansı|neçə)\b/u.test(value)) return "az";
+  if (/\b(?:ich suche|ich brauche|kaufen|kopfhörer|günstig\p{L}*|lieferung|bitte)\b/iu.test(value)) return "de";
+  if (/\b(?:je cherche|je veux|acheter|écouteurs|moins de|livraison)\b/iu.test(value)) return "fr";
+  if (/\b(?:busco|busca|quiero|necesito|auriculares|envío|comprar)\b/iu.test(value)) return "es";
   if (/\b(?:hello|hey|hi|please|find|want|need|looking|buy|price|gift|headphones?)\b/u.test(value)) return "en";
   return ["en", "ru", "az", "es", "fr", "de"].includes(fallback) ? fallback : "en";
 }
@@ -2665,7 +2709,7 @@ const OUTCOME_COPY = {
     retailerSamePrice: "{retailer} and {alternativeRetailer} are both {retailerPrice} for {market}.",
     retailerMissingAlternatives: "I could not find it at {retailer}, so here is where else you can get it. Prices in {currency}.",
     retailerMissing: "I could not find it at {retailer} for {market}. Try one of the shops below, or tell me a nearby model and I will look for that.",
-    noMatch: "I could not find a shop in {market} selling that right now. It may not be sold here, or the ones I checked are out of it. Give me a model or a budget and I will look again.",
+    noMatch: "I couldn’t verify an offer in {market} that matches your request. We can keep your requirements and try another store, or you can tell me which requirement is flexible.",
     closest: "Nothing matched exactly, so here are the {count} closest ones I found in {market}. Prices in {currency}. Check the final price at the shop before you buy.",
     closestOne: "Nothing matched exactly. This is the closest I found in {market}, price in {currency}. Check the final price at the shop before you buy.",
   },
@@ -2685,7 +2729,7 @@ const OUTCOME_COPY = {
     retailerSamePrice: "На {retailer} и у {alternativeRetailer} одинаковая цена: {retailerPrice} для региона {market}.",
     retailerMissingAlternatives: "На {retailer} для региона {market} подходящего предложения не найдено. Показываю лучшие доступные альтернативы; цены указаны в {currency}.",
     retailerMissing: "На {retailer} для региона {market} подходящего предложения не найдено. Можно проверить другие местные магазины или ближайшую модель.",
-    noMatch: "Не нашла магазина в регионе {market}, где это сейчас продаётся. Возможно, здесь это не продают, либо в проверенных магазинах закончилось. Назови модель или бюджет, и я поищу ещё раз.",
+    noMatch: "Не удалось подтвердить предложение в регионе {market} по твоим условиям. Можно проверить другие магазины с теми же условиями или уточнить, какое из них можно смягчить.",
     closest: "Точно такого не нашлось, поэтому вот самое близкое из найденного в регионе {market}: {count}. Цены в {currency}. Итоговую цену проверь у магазина.",
     closestOne: "Точно такого не нашлось. Вот самое близкое из найденного в регионе {market}, цена в {currency}. Итоговую цену проверь у магазина.",
   },
@@ -2701,7 +2745,7 @@ const OUTCOME_COPY = {
     retailerSamePrice: "{retailer} və {alternativeRetailer} mağazalarında qiymət eynidir: {retailerPrice}.",
     retailerMissingAlternatives: "{retailer} mağazasında {market} üçün uyğun təklif təsdiqlənmədi. Əvəzinə {currency} ilə ən yaxşı regional alternativləri göstərirəm.",
     retailerMissing: "{retailer} mağazasında {market} üçün uyğun təklif tapmadım. Digər regional mağazalara və ya yaxın modelə baxa bilərik.",
-    noMatch: "Bu məhsullar {market} regionunda var. Sadəcə bu axtarışda qoşulmuş mağazalardan etibarlı kart ala bilmədim. Məhsul yoxdur kimi göstərməyəcəyəm. Seçimləriniz növbəti axtarış üçün saxlanılıb.",
+    noMatch: "{market} regionunda şərtlərinizə uyğun təklifi təsdiqləyə bilmədim. Eyni şərtlərlə başqa mağazaya baxa bilərəm.",
     closest: "{market} üçün tam uyğun təklifi təsdiqləyə bilmədim. Aşağıda {currency} ilə {count} ən yaxın variant var. Son qiyməti və vəziyyəti mağazada yoxlayın.",
   },
   es: {
@@ -3012,6 +3056,7 @@ function assistantProduct(product, language = "en") {
   return {
     id: Number(product.id),
     source: clean(product.source),
+    condition: clean(product.condition),
     product_key: clean(product.product_key),
     title: clean(product.title),
     brand: clean(product.brand),
@@ -4619,9 +4664,11 @@ function isComparisonRequest(value) {
 }
 
 function recommendationLimit(value) {
-  if (isComparisonRequest(value)) return 2;
-  const count = clean(value).match(/\b(?:up to|at most|max(?:imum)?(?: of)?)\s+([1-8]|one|two|three|four|five|six)\b/i)?.[1];
-  return Math.min(MAX_RECOMMENDATIONS, Number(count) || RESULT_COUNT_WORDS.get(count?.toLowerCase()) || MAX_RECOMMENDATIONS);
+  const request = clean(value).toLowerCase();
+  const explicit = request.match(/(?:\b(?:up to|at most|max(?:imum)?(?: of)?)|максимум|не больше)\s+([1-8]|one|two|three|four|five|six|один|одну|два|две|три|четыре|пять|шесть)(?![\p{L}\p{N}.,])/iu)?.[1] ||
+    request.match(/(?:\b(?:just|only|show(?: me)?)|покажи|только)\s+([1-8]|one|two|three|four|five|six|один|одну|два|две|три|четыре|пять|шесть)\s+(?:options?|picks?|results?|offers?|items?|вариант\p{L}*|результат\p{L}*|товар\p{L}*)(?!\p{L})/iu)?.[1];
+  const count = Number(explicit) || RESULT_COUNT_WORDS.get(explicit);
+  return Math.min(MAX_RECOMMENDATIONS, count || (isComparisonRequest(request) ? 2 : MAX_RECOMMENDATIONS));
 }
 
 function recommendationIdentity(recommendation) {
@@ -5076,6 +5123,7 @@ function providerFirstResponse({
     product_key: product.product_key,
     price_value: product.price,
     shipping_cost: product.shipping_cost,
+    condition: product.condition,
     total_price: product.total_price,
     currency: product.currency,
     score: product.score,
@@ -5123,7 +5171,7 @@ function providerFirstResponse({
       ),
     ]).filter(withinBudget).filter(previewEligible).filter((candidate) => matchesExplicitConstraints(candidate, resolvedRequest, userMessage)),
     previewLimit || recommendationLimit(userMessage),
-    (candidate) => feedListingMatchesCategory(
+    (candidate) => !DISTINCT_RETAILERS_PATTERN.test(userMessage) && feedListingMatchesCategory(
       candidate,
       resolvedRequest,
       requestedProductType,
@@ -5528,7 +5576,7 @@ function createShoppingAssistant({
       if (!modesHandled) {
         const selectedMarket = market(marketCode);
         const modeResult = await shoppingMode({
-          message:userMessage, messages, shoppingMission, productId, skipClarification,
+          message:userMessage, messages, shoppingMission, productId, skipClarification, focusProduct,
           language:responseLanguage(userMessage, language), market:selectedMarket,
           openai, model, signal, onProgress,
           bounded:withRequestTimeout,
@@ -6274,6 +6322,7 @@ function createShoppingAssistant({
               retailer: product.retailer,
               price_value: product.price,
               shipping_cost: product.shipping_cost,
+              condition: product.condition,
               total_price: product.total_price,
               currency: product.currency,
               url: product.url,
@@ -6562,7 +6611,7 @@ function createShoppingAssistant({
           (candidate) => candidate.evidence_level !== "partial" && landedPrice(candidate) > 0,
         ),
         recommendationCap,
-        (candidate) => feedListingMatchesCategory(
+        (candidate) => !DISTINCT_RETAILERS_PATTERN.test(userMessage) && feedListingMatchesCategory(
           candidate,
           resolvedRequest,
           activeMission.product_type,

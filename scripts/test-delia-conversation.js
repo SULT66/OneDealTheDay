@@ -396,6 +396,7 @@ const router = (intent, positions = []) => ({
             external_id: drill.id,
             title: drill.title,
             brand: drill.brand,
+            condition: drill.id === "dewalt-791" ? "new" : "",
             category: "power drills",
             current_price: drill.price,
             currency: "USD",

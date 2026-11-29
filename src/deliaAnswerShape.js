@@ -375,7 +375,11 @@ function shortlistPriceFacts(items, landedPrice, { currency = "USD" } = {}) {
     title: String(item?.title || "").slice(0, 160),
     retailer: String(item?.retailer || "").slice(0, 60),
     price: priceOf(item) ? money(priceOf(item)) : "price not shown",
-    condition: offerCondition(item) || "new",
+    condition: offerCondition(item) ||
+      (/\bnew\b/i.test(`${item?.title || ""} ${item?.condition || ""}`) ? "new" : "unknown"),
+    delivery: String(item?.delivery || "").slice(0, 160),
+    returns: String(item?.returns || "").slice(0, 160),
+    availability: String(item?.availability || "").slice(0, 60),
     group: item?.position_role || "",
     also_at: (item?.other_offers || [])
       .slice(0, 3)
@@ -388,11 +392,11 @@ function shortlistPriceFacts(items, landedPrice, { currency = "USD" } = {}) {
   const priced = products.filter((product) => priceAt(product));
   const byPrice = [...priced].sort((left, right) => priceAt(left) - priceAt(right));
   const cheapestNew = byPrice.find((product) => product.condition === "new");
-  const cheapestUsed = byPrice.find((product) => product.condition !== "new");
+  const cheapestUsed = byPrice.find((product) => ["pre_owned", "refurbished", "open_box"].includes(product.condition));
   if (cheapestNew) {
     facts.push(`Lowest new price: #${cheapestNew.position} at ${cheapestNew.retailer}, ${cheapestNew.price}.`);
   }
-  if (cheapestUsed && (!cheapestNew || priceAt(cheapestUsed) < priceAt(cheapestNew))) {
+  if (cheapestUsed && cheapestUsed === byPrice[0]) {
     facts.push(
       `Lowest price overall is not new: #${cheapestUsed.position} (${cheapestUsed.condition.replace("_", "-")}) at ${cheapestUsed.retailer}, ${cheapestUsed.price}.`,
     );
