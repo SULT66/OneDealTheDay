@@ -122,12 +122,19 @@ assert.equal(getHolidayCollection(holidayDb,{q:'gift-guide',preview:true}).giftG
 assert.deepEqual(getHolidayCollection(holidayDb,{q:'new-year',preview:true}).products.map(row=>row.id).sort(),[105,106,107]);
 const deliveryNow = Date.parse('2026-11-27T14:00:00Z');
 holidayDb.prepare('UPDATE products SET checked_at=?').run('2026-11-27T12:00:00Z');
-const lastMinute = getHolidayCollection(holidayDb,{q:'last-minute',zip:'11235',now:deliveryNow});
-assert.deepEqual(lastMinute.products.map(row=>row.id),[100]);
-assert.deepEqual(lastMinute.arrivalDates,{100:'2026-12-20'});
-assert.equal(getHolidayCollection(holidayDb,{q:'last-minute',zip:'11235',now:deliveryNow+86400000}).total,0);
-assert.equal(getHolidayCollection(holidayDb,{q:'last-minute',zip:'112',now:deliveryNow}).total,0);
-assert.equal(getHolidayCollection(holidayDb,{q:'last-minute',zip:'11235',market:'ca',now:deliveryNow}).total,0);
+// The discovery filter also checks freshness against the system clock.
+const realNow = Date.now;
+try {
+  Date.now = () => deliveryNow;
+  const lastMinute = getHolidayCollection(holidayDb,{q:'last-minute',zip:'11235',now:deliveryNow});
+  assert.deepEqual(lastMinute.products.map(row=>row.id),[100]);
+  assert.deepEqual(lastMinute.arrivalDates,{100:'2026-12-20'});
+  assert.equal(getHolidayCollection(holidayDb,{q:'last-minute',zip:'11235',now:deliveryNow+86400000}).total,0);
+  assert.equal(getHolidayCollection(holidayDb,{q:'last-minute',zip:'112',now:deliveryNow}).total,0);
+  assert.equal(getHolidayCollection(holidayDb,{q:'last-minute',zip:'11235',market:'ca',now:deliveryNow}).total,0);
+} finally {
+  Date.now = realNow;
+}
 const {isNewYearSpotlight} = require('../src/holidayCatalog');
 assert.equal(isNewYearSpotlight(Date.parse('2026-12-01T04:59:59Z')),false);
 assert.equal(isNewYearSpotlight(Date.parse('2026-12-01T05:00:00Z')),true);

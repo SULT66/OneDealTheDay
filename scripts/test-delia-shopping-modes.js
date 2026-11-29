@@ -1,5 +1,33 @@
 const assert=require('node:assert/strict');
-const {shoppingMode,taskQuestion,publicProductUrl,sameProductUrl,totalBudget,wantsBundle,assembleBundle,previewProductId}=require('../src/deliaShoppingModes');
+const {shoppingMode,taskQuestion,productFacts,publicProductUrl,sameProductUrl,totalBudget,wantsBundle,assembleBundle,previewProductId}=require('../src/deliaShoppingModes');
+
+const {matchesExplicitConstraints, mergeShoppingMission, recommendationLimit, responseLanguage, shoppingMissionText, regionalOutcomeMessage}=require('../src/shoppingAssistant');
+const facts=productFacts({message:'Does this have free shipping and returns?', language:'en',
+  focusProduct:{title:'LEGO', delivery:'Free delivery via Economy Shipping', returns:'Returns accepted within 30 days'}});
+assert.match(facts.message,/Free delivery via Economy Shipping/);
+assert.match(facts.message,/within 30 days/);
+assert.equal(productFacts({message:'Find earbuds with free shipping', language:'en', focusProduct:{title:'LEGO'}}),null);
+assert.ok(taskQuestion({message:'Мне нужна кофемашина до $100', language:'ru', messages:[{role:'user', content:'earbuds'}]}));
+assert.equal(totalBudget('conjunto de escritorio por 200'),200);
+const earbuds={title:'Wireless Earbuds',availability:'In stock'};
+assert.equal(matchesExplicitConstraints({...earbuds,title:'Wireless Earbuds (No ANC)'},'wireless earbuds with ANC'),false);
+assert.equal(matchesExplicitConstraints(earbuds,'wireless earbuds without ANC'),true);
+assert.equal(matchesExplicitConstraints({...earbuds,shipping_cost:8},'wireless earbuds with free shipping'),false);
+assert.equal(matchesExplicitConstraints({...earbuds,shipping_cost:0},'wireless earbuds with free shipping'),true);
+assert.equal(matchesExplicitConstraints(earbuds,'only new earbuds','only new earbuds'),false);
+assert.equal(matchesExplicitConstraints({...earbuds,condition:'new'},'only new earbuds','only new earbuds'),true);
+const mission=mergeShoppingMission(null,null,'Find wireless earbuds under $50 in stock');
+const relaxed=mergeShoppingMission(mission,null,'Unconfirmed availability is fine and no price limit');
+assert.equal(relaxed.budget_max,0);
+assert.equal(relaxed.stock,'optional');
+assert.equal(matchesExplicitConstraints({...earbuds,availability:''},shoppingMissionText(relaxed)),true);
+assert.equal(recommendationLimit('Show up to 3 in-stock options'),3);
+assert.equal(recommendationLimit('Покажи максимум 2 варианта'),2);
+assert.equal(recommendationLimit('Show just one option'),1);
+assert.equal(responseLanguage('Ich suche günstige Kopfhörer','en'),'de');
+assert.equal(responseLanguage('Busco auriculares inalámbricos','en'),'es');
+assert.equal(responseLanguage('Je cherche un téléphone','en'),'fr');
+assert.match(regionalOutcomeMessage({language:'en',marketCode:'us',recommendations:[],partialOffers:[]}),/verify an offer/);
 
 const coffee=taskQuestion({message:'Нужна кофемашина до $200',language:'ru'});
 assert.equal(coffee.clarifying_questions.length,1);
@@ -72,6 +100,12 @@ const options={language:'en',market:{code:'us',currency:'USD'},model:'fixture',b
  assert(input.tools.some(t=>t.type==='web_search'));assert.equal(link.linked_product.price_value,90);assert.equal(link.linked_product.url,url);
  const blocked=await shoppingMode({...options,message:url,openai:{responses:{create:async()=>({output_text:JSON.stringify({title:'Invented identity',accessible:true}),sources:[{url:'https://www.ebay.com/itm/different'}]})}}});
  assert.equal(blocked.recommendations.length,0);assert.match(blocked.message,/could not read/);
+ const two=await shoppingMode({...options,message:'Compare https://www.onedailydrop.com/us/deal/42 and https://www.onedailydrop.com/us/deal/43',
+   catalogLink:link=>({id:42,title:link.endsWith('/42')?'First product':'Second product',price_value:44,currency:'USD'}),
+   search:async()=>{throw Error('A direct comparison must not start a broad search');}});
+ assert.equal(two.recommendations.length,2);
+ assert.match(two.message,/First product.*44/);
+ assert.match(two.message,/Second product.*44/);
  const local=await shoppingMode({...options,message:'https://www.onedailydrop.com/us/deal/42',catalogLink:()=>({id:42,title:'Known product',price_value:44,currency:'USD'}),search:async(args)=>{assert.equal(args.productId,42);return {recommendations:[]};}});
  assert.equal(local.linked_product.title,'Known product');
  const controller=new AbortController();controller.abort();
