@@ -4305,10 +4305,16 @@ app.get("/api/admin/odd-tv/broadcast/status",admin,(req,res)=>{
   res.set("Cache-Control","no-store");
   if(!oddTvEnabled)return res.status(503).json({error:"ODD TV disabled."});
   const now=Date.now();
-  const show=db.prepare("SELECT id,script_text,script_error,script_measured_ms,script_target_minutes,adaptive_qna,start_at,qna_start_at,end_at FROM odd_tv_shows WHERE status='live' AND end_at>? ORDER BY id DESC LIMIT 1")
+  const show=db.prepare("SELECT id,market,product_ids,script_text,script_error,script_measured_ms,script_target_minutes,adaptive_qna,scheduled_at,start_at,qna_start_at,end_at FROM odd_tv_shows WHERE status='live' AND end_at>? ORDER BY id DESC LIMIT 1")
     .get(new Date(now).toISOString());
   return res.json({...oddTv.getBroadcastControl(db,now),show:show?{
     id:show.id,start_at:show.start_at,qna_start_at:show.qna_start_at,end_at:show.end_at,
+    scheduled_at:show.scheduled_at,
+    script:show.script_text,
+    products:JSON.parse(show.product_ids).map(id=>{
+      const {product}=oddTv.productById(db,show,id,now);
+      return {id,title:product?.title??null};
+    }),
     error:show.script_error||null,
     measured_seconds:show.script_measured_ms?Math.round(show.script_measured_ms/1000):null,
     presentation_seconds:show.script_target_minutes?(show.script_target_minutes-(show.adaptive_qna?0:10))*60:null,

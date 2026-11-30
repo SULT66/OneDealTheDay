@@ -137,7 +137,7 @@ test("a delayed script remains available to the worker after the original end ti
  tv.startShow(db,id,{now:time});
  assert.deepEqual(tv.publicChannelStatus(db,"us",time),{state:"preparing",start_at:scheduled});
  assert.equal(tv.publicChannelStatus(db,"ca",time),null);
- const delayed=time+20*60000;
+ const delayed=time+70*60000;
  assert.deepEqual(tv.publicChannelStatus(db,"us",delayed),{state:"preparing",start_at:null});
  assert.equal(tv.publicShow(db,"us",delayed),null);
  const job=tv.workerShow(db,"us",delayed);

@@ -9,7 +9,7 @@ type BroadcastStatus={
   controller_online:boolean;
   last_seen:string|null;
   detail:string;
-  show?:{id:number;start_at:string;qna_start_at:string|null;end_at:string;error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;question_minutes?:number[]|null;questions?:{id:number;text:string;voice_priority:number}[];phase:"rendering"|"scheduled"|"live"|"questions"|"error"}|null;
+  show?:{id:number;start_at:string;qna_start_at:string|null;end_at:string;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;question_minutes?:number[]|null;questions?:{id:number;text:string;voice_priority:number}[];phase:"rendering"|"scheduled"|"live"|"questions"|"error"}|null;
 };
 
 type CatalogProduct={
@@ -278,7 +278,10 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <button type="button" disabled={controlBusy||broadcast?.desired_state==="stopped"} onClick={()=>void setBroadcastState("stopped")} className="rounded-full border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">Stop stream</button>
         </div>
       </div>
-      {broadcast?.show?<p role="status" className="mt-3 text-sm font-semibold">
+      {broadcast?.show?<section aria-label="Current show" className="mt-3 rounded-xl border border-border p-4">
+        <h3 className="text-sm font-semibold">Show #{broadcast.show.id}</h3>
+        {broadcast.show.products?.length?<p className="mt-1 text-sm text-fg">{broadcast.show.products.map(product=>product.title||`Product #${product.id}`).join(" · ")}</p>:null}
+        <p role="status" className="mt-1 text-sm font-semibold">
         {broadcast.show.phase==="error"?(broadcast.show.error==="script_length"
           ?`The recorded script does not fit the presentation time.${broadcast.show.measured_seconds && broadcast.show.presentation_seconds
             ?` Recorded: ${broadcast.show.measured_seconds}s. Target: ${broadcast.show.presentation_seconds}s.`:""} Stop the stream and adjust the script or duration.`
@@ -288,7 +291,15 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           :broadcast.show.phase==="scheduled"?`Scheduled for ${new Date(broadcast.show.start_at).toLocaleString()}`
           :broadcast.show.phase==="questions"?"Live Q&A":"Presentation on air"}
         {broadcast.show.qna_start_at&&!broadcast.show.question_minutes?` · Q&A ${new Date(broadcast.show.qna_start_at).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}`:""}
-      </p>:null}
+        </p>
+        {(broadcast.show.phase==="rendering"||broadcast.show.phase==="error")&&broadcast.show.scheduled_at?<p className="mt-1 text-xs text-fg-muted">
+          Requested start {new Date(broadcast.show.scheduled_at).toLocaleString()}
+        </p>:null}
+        {broadcast.show.script?<details className="mt-2 text-sm">
+          <summary className="cursor-pointer font-semibold">Chloe’s saved script</summary>
+          <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap">{broadcast.show.script}</p>
+        </details>:null}
+      </section>:null}
       {broadcast?.show?.question_minutes?<section aria-label="On-air questions" className="mt-3 rounded-xl border border-border p-4">
         <h3 className="text-sm font-semibold">On-air questions</h3>
         {broadcast.show.questions?.length?<ul className="mt-2 space-y-2">{broadcast.show.questions.map(question=>
@@ -298,6 +309,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
             <button type="button" disabled={controlBusy} onClick={()=>void controlQuestion(question.id,question.voice_priority<0?"restore":"skip")} className="rounded-full border border-border px-3 py-1">{question.voice_priority<0?"Restore":"Skip"}</button>
           </li>)}</ul>:<p className="mt-2 text-sm text-fg-muted">No product questions in the queue.</p>}
       </section>:null}
+      {broadcast?.show?<h3 className="mt-5 text-sm font-semibold">Plan another show</h3>:null}
       <div className="mt-4 flex flex-wrap items-end gap-3">
         <label className="block"><span className="text-xs font-semibold uppercase tracking-[0.1em] text-fg-subtle">Show format</span>
           <select disabled={busy||generating} value={scripted?"scripted":"live"} onChange={event=>{setScripted(event.target.value==="scripted");setSelected([]);setScript("");}} className="mt-1 block h-10 rounded-full border border-border bg-surface-2 px-4 text-sm text-fg">
