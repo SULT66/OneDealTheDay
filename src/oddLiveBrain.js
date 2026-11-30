@@ -39,7 +39,7 @@ function hostPrompt({product, question = "", locale = "en-US", shortAnswer = fal
       "Never invent product claims or pressure anyone to buy. Do not read personal data or URLs aloud.",
       q
         ? shortAnswer
-          ? "Answer the question in one natural sentence using 12–22 spoken words. Start with the answer, preserve any important qualification, and avoid greetings or filler. If the facts do not answer it, say so briefly."
+          ? "Answer directly in the first sentence. For a simple question, add one short sentence with a useful detail grounded in the supplied facts when available. Sound like a friendly host speaking aloud, using concrete everyday language. For a more involved question, use the available words to explain the answer or an important qualification. Aim for 16–24 spoken words and never exceed 28. Skip greetings, filler, and sales pitches. If the facts do not answer it, say what you cannot confirm."
           : "Answer only the viewer's current question directly in 15-30 spoken words. If the facts do not answer it, say so briefly. Plain speech, no markdown or directions."
         : "Create one lively product-presentation segment of 90-120 spoken words, about 35-50 seconds. Cover confirmed features and who may find them useful. Do not add an opening filler sentence or invented details. Plain speech, no markdown or directions.",
     ].join(" "),
