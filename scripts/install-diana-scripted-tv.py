@@ -111,6 +111,90 @@ def retry_script_request(send, label, item):
         time.sleep(delays[attempt])
 
 
+ANSWER_SLOT_SECONDS = 20
+SLOT_FILLERS = (
+    "One thing I like to do before buying is look at where I’ll actually use the product. Picture the space, how often you’ll reach for it, and whether it fits your daily routine. That makes it much easier to decide which features are worth paying for.",
+    "If you’re comparing a few options, start with the feature that matters most to you. Then look at the listing for what’s included in the box. That gives you a fairer comparison, especially when two listings look similar at first glance.",
+    "Here’s a quick shopping tip. Open the product listing and look for the exact model name before comparing reviews. Small differences between versions can matter, and matching the model is a straightforward way to make sure you’re comparing the right products.",
+    "When you’re getting close to a decision, check the details at the retailer. Look at delivery, what comes with the item, and the return options. Those details help you compare the whole purchase and decide whether this is the right fit for you.",
+    "I usually think about what I would need to use the item on day one. If you’re replacing something you own, check what you can reuse. If it’s something new, look at the listing to see what else you might need."
+)
+
+
+def adaptive_presentation(synthesize, phrases, job, target_ms, slots):
+    slot_ms = ANSWER_SLOT_SECONDS * 1000
+    narration_ms = target_ms - len(slots) * slot_ms
+    raw = synthesize_script(synthesize, phrases, job)
+    total_samples = sum(samples for _, samples in raw)
+    measured_ms = round(total_samples / 48)
+    if not narration_ms * 0.7 <= measured_ms <= narration_ms * 1.4 or len(raw) <= len(slots):
+        raise ScriptLengthError("Script length does not fit the show", measured_ms)
+    edges = [0]
+    for _, samples in raw:
+        edges.append(edges[-1] + samples)
+    previous_index = 0
+    previous_time = 0
+    for index, minute in enumerate([*slots, None]):
+        boundary = minute * 60000 if minute is not None else target_ms
+        if minute is None:
+            end = len(raw)
+        else:
+            desired = (boundary - index * slot_ms) / narration_ms * total_samples
+            end = min(range(previous_index + 1, len(raw) - (len(slots) - index - 1)),
+                      key=lambda split: abs(edges[split] - desired))
+        try:
+            for wav, samples in fit_speech(raw[previous_index:end], boundary - previous_time):
+                yield wav, samples, None
+        except ScriptLengthError as error:
+            raise ScriptLengthError(str(error), measured_ms) from error
+        if minute is not None:
+            filler = job / f"slot-{minute}"
+            filler.mkdir(mode=0o700, exist_ok=True)
+            wav, samples = timed_script(synthesize, [SLOT_FILLERS[index % len(SLOT_FILLERS)]], filler, slot_ms)[0]
+            yield wav, samples, minute
+        previous_index = end
+        previous_time = boundary + slot_ms
+
+
+def fit_adaptive_answer(audio, slot_seconds):
+    with wave.open(str(audio), "rb") as recording:
+        if (recording.getframerate(),recording.getnchannels(),recording.getsampwidth()) != (48000,1,2):
+            raise ValueError("SCRIPT_AUDIO_FORMAT")
+        samples = recording.getnframes()
+    fitted, _ = fit_speech([(audio, samples)], slot_seconds * 1000)[0]
+    return fitted
+
+
+def choose_adaptive_job(path, info, ready, environ):
+    """Pick a completed answer only in place of its own pre-rendered slot."""
+    import urllib.request
+
+    slot = info.get("fallback_slot")
+    if slot is None:
+        return path, info
+    base = environ.get("ODD_LIVE_API_BASE", "").rstrip("/")
+    key = environ.get("ODD_LIVE_WORKER_KEY")
+    if not base.startswith("https://") or not key:
+        return path, info
+    for candidate in ready.glob("*.ready.json"):
+        try:
+            answer = json.loads(candidate.read_text(encoding="utf-8"))
+            if (answer.get("adaptive_slot") != slot or answer.get("drop_key") != info["drop_key"]
+                    or time.time() > float(answer.get("lease_expires_at", 0))):
+                continue
+            question = answer["question_id"]
+            payload = json.dumps({"show_id": info["scripted_show"], "question_id": question[0],
+                                  "lease_token": answer["lease_token"]}).encode()
+            request = urllib.request.Request(base + "/api/odd-tv/worker/question-ready", data=payload,
+                headers={"Content-Type": "application/json", "X-ODD-Worker-Key": key})
+            with urllib.request.urlopen(request, timeout=1) as response:
+                if json.load(response).get("play"):
+                    return candidate, {**answer, "fallback_path": str(path), "play_after": info["play_after"]}
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            continue
+    return path, info
+
+
 def prepare_presentation(worker, base, key, response):
     """Render every clip before releasing the scheduled opening to the public."""
     output = worker["OUTPUT"]
@@ -122,25 +206,31 @@ def prepare_presentation(worker, base, key, response):
     staged = []
     published = []
     try:
-        phrases = [
-            phrase
-            for paragraph in response["script_text"].splitlines()
-            for phrase in textwrap.wrap(paragraph, width=190, break_long_words=False, break_on_hyphens=False)
-        ]
-        if not phrases or len(phrases) > 160:
+        slots = response.get("adaptive_slots")
+        target_ms = response.get("presentation_target_ms")
+        if slots is None:
+            phrases = [phrase for line in response["script_text"].splitlines()
+                       for phrase in textwrap.wrap(line, width=190, break_long_words=False, break_on_hyphens=False)]
+        else:
+            phrases = re.split(r"(?<=[.!?])\s+|\n+", response["script_text"].strip())
+        phrases = [phrase for phrase in phrases if phrase.strip()]
+        if not phrases or len(phrases) > (420 if slots is not None else 160):
             raise ValueError("SCRIPT_SEGMENT_LIMIT")
-        speech = timed_script(worker["synthesize_azure"], phrases, job, response.get("presentation_target_ms"))
+        if slots:
+            speech = list(adaptive_presentation(worker["synthesize_azure"], phrases, job, target_ms, slots))
+        else:
+            speech = [(wav, samples, None) for wav, samples in timed_script(worker["synthesize_azure"], phrases, job, target_ms)]
         duration = 0
-        for index, (wav, samples) in enumerate(speech):
+        for index, (wav, samples, fallback_slot) in enumerate(speech):
             seconds = samples / 48000
             if not 0 < seconds <= 30:
                 raise ScriptLengthError("Script clip is outside the supported duration")
             clip = worker["render_musetalk"](wav, wav.parent, render_fps=25)
             verify_clip(clip, seconds)
             duration += seconds
-            print("SCRIPTED_CLIP_READY", index + 1, len(phrases), flush=True)
+            print("SCRIPTED_CLIP_READY", index + 1, len(speech), flush=True)
             staged.append((clip, {"scripted_show": response["show_id"], "drop_key": lease["drop_key"], "lease_token": lease["lease_token"],
-                                  "question_id": None, "final_segment": index == len(phrases) - 1}))
+                                  "question_id": None, "fallback_slot": fallback_slot, "final_segment": index == len(speech) - 1}))
 
         prepared = {**lease, "presentation_duration_ms": round(duration * 1000)}
         timing = retry_script_request(
@@ -148,7 +238,8 @@ def prepare_presentation(worker, base, key, response):
             "SCRIPTED_PREPARE_RETRY", lease["drop_key"],
         )
         start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
-        expires = datetime.fromisoformat(timing["qna_start_at"].replace("Z", "+00:00")).timestamp() + 30
+        expiry_key = "end_at" if slots is not None else "qna_start_at"
+        expires = datetime.fromisoformat(timing[expiry_key].replace("Z", "+00:00")).timestamp() + 30
         for index, (clip, metadata) in enumerate(staged):
             target = ready / f"{job.name}-part-{index:03d}.ready.json"
             staging = job / target.name
@@ -163,7 +254,7 @@ def prepare_presentation(worker, base, key, response):
             post(base, "/api/odd-tv/worker/queued", key, lease)
         except Exception:
             print("SCRIPTED_QUEUE_RELEASE_FAILED", flush=True)
-        print("SCRIPTED_PRESENTATION_READY", response["show_id"], len(phrases), flush=True)
+        print("SCRIPTED_PRESENTATION_READY", response["show_id"], len(speech), flush=True)
     except Exception as error:
         for target in published:
             target.unlink(missing_ok=True)
@@ -268,6 +359,40 @@ def patch_tv_delivery(source):
 """ + queue_anchor, 1)
 
 
+def patch_adaptive_qna(source, player):
+    if '"adaptive_qna_version":1' not in source:
+        source = source.replace('"scripted_render_version":2', '"scripted_render_version":2,"adaptive_qna_version":1')
+        anchor = '                "scripted_qna":response.get("scripted_qna") is True,'
+        if source.count(anchor) != 1 or source.count('                render_started = time.monotonic()') != 1:
+            raise SystemExit("Unexpected Diana adaptive render version. No files changed.")
+        source = source.replace(anchor, anchor + '\n                "adaptive_slot":response.get("adaptive_slot"),', 1)
+        anchor = '                render_started = time.monotonic()'
+        source = source.replace(anchor, """                if response.get("answer_slot_seconds"):
+                    from odd_live_scripted import fit_adaptive_answer
+                    audio=fit_adaptive_answer(audio,response["answer_slot_seconds"])
+""" + anchor, 1)
+        anchor = '        speech = concise_question_speech(response)'
+        source = source.replace(anchor, anchor + """
+        if response.get("adaptive_slot") is not None:
+            speech=response["spoken_text"]""", 1)
+    if "import choose_adaptive_job" not in player:
+        anchor = '            video=Path(info["video"]).resolve(strict=True)'
+        decode_anchor = '            decoded_jobs.put((name,info,frames,audio))'
+        if player.count(anchor) != 1 or player.count(decode_anchor) != 1:
+            raise SystemExit("Unexpected Diana adaptive playback version. No files changed.")
+        player = player.replace(anchor, """            if info.get("adaptive_slot") is not None:
+                if time.time()>float(info.get("play_after",0))+30:
+                    path.rename(path.with_suffix(".expired"))
+                continue
+            from odd_live_scripted import choose_adaptive_job
+            path,info=choose_adaptive_job(path,info,READY,os.environ)
+""" + anchor, 1)
+        player = player.replace(decode_anchor, """            if info.get("fallback_path"):
+                Path(info["fallback_path"]).unlink(missing_ok=True)
+""" + decode_anchor, 1)
+    return source, player
+
+
 def active_scripted_show(show_id, environ):
     import urllib.request
 
@@ -368,6 +493,7 @@ def install():
         play_source = play_source.replace(old_poll, 'if decoded_jobs.empty() and time.monotonic()>=next_job_check:', 1)
     source, play_source = patch_qna(source, play_source)
     source = patch_tv_delivery(source)
+    source, play_source = patch_adaptive_qna(source, play_source)
     changes = [(module, Path(__file__).read_text()), (renderer, render_source), (program, play_source), (path, source)]
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     for target, code in changes:

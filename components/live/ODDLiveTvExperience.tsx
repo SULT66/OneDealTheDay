@@ -12,10 +12,10 @@ type Product = {
 type Show = {
   show_id:number;state:string;product_index:number;product_count:number;
   start_at:string;end_at:string;seconds_remaining:number;viewer_count:number;
-  qna_start_at?:string|null;
+  qna_start_at?:string|null;adaptive_qna?:boolean;
   product:Product|null;
 };
-type ChatLine = {id:number;author:string;text:string;created_at:string;status:string};
+type ChatLine = {id:number;author:string;text:string;created_at:string;status:string;answer_text?:string|null};
 type Props = {
   children:ReactNode;market:string;compact?:boolean;chatOpen?:boolean;onChatToggle?:()=>void;
   onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;
@@ -99,7 +99,7 @@ export function ODDLiveTvExperience({
       });
       const body=await res.json().catch(()=>({}));
       if(!res.ok){setNotice(String(body.error||"Could not send question."));return;}
-      setDraft("");setNotice("Question sent — the live host will answer it shortly.");
+      setDraft("");setNotice(show.adaptive_qna?"Question sent. Check the chat for Chloe’s reply.":"Question sent — the live host will answer it shortly.");
       void refresh();
     }catch{setNotice("Unable to connect to chat right now.");}
     finally{setSending(false);}
@@ -111,7 +111,7 @@ export function ODDLiveTvExperience({
     :null;
 
   const live=show?.state==="live";
-  const questionsPending=Boolean(show?.qna_start_at&&Date.now()<Date.parse(show.qna_start_at));
+  const questionsPending=Boolean(!show?.adaptive_qna&&show?.qna_start_at&&Date.now()<Date.parse(show.qna_start_at));
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={styles.stage}>
@@ -149,7 +149,7 @@ export function ODDLiveTvExperience({
           <div className={styles.chatHeading}><div><h3>Ask the host <span>Q&A</span></h3><p>{questionsPending?"Questions open after the presentation for 10 minutes.":"Ask now — the host answers while the show is live"}</p></div>{compact?<button type="button" className={styles.closeChat} onClick={onChatToggle} aria-label="Close chat">×</button>:<LiveIcon name="chat"/>}</div>
           <div role="log" aria-live="polite" className={styles.messages}>
             {messages.length===0?<div className={styles.emptyChat}><p>Curious about this find?</p><span>Ask a question and join the conversation.</span></div>:messages.slice(-8).map(msg=>
-              <div key={msg.id} className={styles.message}><span className={styles.avatar} aria-hidden="true">{msg.author.slice(0,1).toUpperCase()}</span><div><p><strong>{msg.author}</strong><span>{msg.status==="sent"?"Answered":msg.status==="queued"?"Queued":""}</span></p><p>{msg.text}</p></div></div>
+              <div key={msg.id} className={styles.message}><span className={styles.avatar} aria-hidden="true">{msg.author.slice(0,1).toUpperCase()}</span><div><p><strong>{msg.author}</strong><span>{msg.status==="sent"?"Answered":msg.status==="queued"?"Queued":""}</span></p><p>{msg.text}</p>{msg.answer_text?<p><strong>Chloe</strong> {msg.answer_text}</p>:null}</div></div>
             )}
           </div>
           <form onSubmit={sendQuestion} className={styles.questionForm}>

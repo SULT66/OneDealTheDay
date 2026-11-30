@@ -149,3 +149,29 @@ test("a delayed script remains available to the worker after the original end ti
  assert.equal(tv.publicChannelStatus(db,"us",Date.parse(timing.end_at)),null);
  db.close();
 });
+
+test("adaptive shows open chat at showtime and size the question windows to the runtime",()=>{
+ const db=setup();
+ assert.deepEqual(tv.adaptiveQuestionMinutes(10),[5]);
+ assert.deepEqual(tv.adaptiveQuestionMinutes(15),[6,12]);
+ assert.deepEqual(tv.adaptiveQuestionMinutes(30),[5,10,15,20,25]);
+ const id=tv.createShow(db,{productIds:[1],scriptText:"A complete adaptive product presentation.",scriptTarget:10,adaptive:true,now:time});
+ tv.startShow(db,id,{now:time});
+ const timing=tv.prepareScriptedShow(db,tv.workerShow(db,"us",time).show,600000,time);
+ const start=Date.parse(timing.start_at);
+ assert.equal(Date.parse(timing.end_at)-start,600000);
+ const show=tv.currentShow(db,"us",start);
+ const question=tv.postQuestion(db,{showId:id,sessionId:"viewer",text:"What is the size?",now:start});
+ assert.deepEqual(tv.messages(db,id),[]);
+ db.prepare("UPDATE odd_tv_chat SET answer_text=? WHERE id=?").run("The listing does not confirm the size.",question);
+ assert.equal(tv.messages(db,id)[0].answer_text,"The listing does not confirm the size.");
+ assert.deepEqual(tv.adaptiveSlot(show,start),null);
+ assert.deepEqual(tv.adaptiveSlot(show,start+240000),{slotMinute:5,playAt:start+300000});
+ assert.equal(tv.adaptiveSlot(show,start+300000),null);
+ assert.equal(tv.setVoicePriority(db,id,question,1),true);
+ assert.equal(tv.adaptiveQuestions(db,id)[0].voice_priority,1);
+ assert.equal(tv.setVoicePriority(db,id,question,-1),true);
+ assert.deepEqual(tv.adaptiveQuestions(db,id),[]);
+ assert.equal(tv.adaptiveQuestions(db,id,true)[0].id,question);
+ db.close();
+});
