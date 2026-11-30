@@ -27,9 +27,11 @@ test("failed model falls back", async () => {
  assert.match(text,/don't have that detail confirmed/);
 });
 test("scripted TV Q&A requests a concise reply and keeps a complete answer", async () => {
- const reply = "Yes, this model includes a removable tray you can lift out to clean.";
+ const reply = "Yes, the tray lifts right out. That makes it easier to rinse after you brew.";
  const text = await composeHostTurn({product,question:"Can I remove the tray?",shortAnswer:true,generateText:async prompt=>{
-  assert.match(prompt.system,/12–22 spoken words/);
+  assert.match(prompt.system,/Answer directly in the first sentence/);
+  assert.match(prompt.system,/add one short sentence with a useful detail grounded in the supplied facts/);
+  assert.match(prompt.system,/never exceed 28/);
   assert.equal(prompt.maxOutputTokens,72);
   return reply;
  }});
