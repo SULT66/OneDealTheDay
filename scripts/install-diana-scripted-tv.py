@@ -1,5 +1,6 @@
 """Install prepared ODD Live TV playback into Diana's existing host worker."""
 from datetime import datetime
+from hashlib import sha256
 from http.client import IncompleteRead
 import json
 import re
@@ -93,20 +94,21 @@ def verify_clip(clip, audio_seconds):
         raise ValueError("SCRIPT_CLIP_AUDIO_VIDEO_ALIGNMENT")
 
 
-def retry_script_request(send, label, item):
+def is_transient_script_error(error):
+    if isinstance(error, HTTPError):
+        return error.code in {502, 503, 504}
+    return isinstance(error, (TimeoutError, URLError, ConnectionError, IncompleteRead))
+
+
+def retry_script_request(send, label, item, delays=(2, 5)):
     """Retry one speech or preparation request without replaying its job."""
-    delays = (2, 5)
     for attempt in range(len(delays) + 1):
         try:
             return send()
-        except HTTPError as error:
-            if error.code not in {502, 503, 504} or attempt == len(delays):
+        except Exception as error:
+            if not is_transient_script_error(error) or attempt == len(delays):
                 raise
-            reason = f"HTTP_{error.code}"
-        except (TimeoutError, URLError, ConnectionError, IncompleteRead) as error:
-            if attempt == len(delays):
-                raise
-            reason = type(error).__name__
+            reason = f"HTTP_{error.code}" if isinstance(error, HTTPError) else type(error).__name__
         print(label, item, attempt + 1, reason, flush=True)
         time.sleep(delays[attempt])
 
@@ -195,6 +197,52 @@ def choose_adaptive_job(path, info, ready, environ):
     return path, info
 
 
+def render_presentation(worker, response, manifest, fingerprint):
+    output = worker["OUTPUT"]
+    try:
+        cached = json.loads(manifest.read_text())
+        if (cached["fingerprint"] == fingerprint and cached["clips"]
+                and all(Path(clip["video"]).is_file() for clip in cached["clips"])):
+            print("SCRIPTED_CLIPS_REUSED", response["show_id"], len(cached["clips"]), flush=True)
+            return cached
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    job = Path(tempfile.mkdtemp(prefix=f"script-{response['show_id']}-", dir=output))
+    clips = []
+    slots = response.get("adaptive_slots")
+    target_ms = response.get("presentation_target_ms")
+    if slots is None:
+        phrases = [phrase for line in response["script_text"].splitlines()
+                   for phrase in textwrap.wrap(line, width=190, break_long_words=False, break_on_hyphens=False)]
+    else:
+        phrases = re.split(r"(?<=[.!?])\s+|\n+", response["script_text"].strip())
+    phrases = [phrase for phrase in phrases if phrase.strip()]
+    if not phrases or len(phrases) > (420 if slots is not None else 160):
+        raise ValueError("SCRIPT_SEGMENT_LIMIT")
+    if slots:
+        speech = list(adaptive_presentation(worker["synthesize_azure"], phrases, job, target_ms, slots))
+    else:
+        speech = [(wav, samples, None) for wav, samples in timed_script(worker["synthesize_azure"], phrases, job, target_ms)]
+    duration = 0
+    for index, (wav, samples, fallback_slot) in enumerate(speech):
+        seconds = samples / 48000
+        if not 0 < seconds <= 30:
+            raise ScriptLengthError("Script clip is outside the supported duration")
+        clip = worker["render_musetalk"](wav, wav.parent, render_fps=25)
+        verify_clip(clip, seconds)
+        duration += seconds
+        print("SCRIPTED_CLIP_READY", index + 1, len(speech), flush=True)
+        clips.append({"video": str(clip.resolve()), "fallback_slot": fallback_slot,
+                      "final_segment": index == len(speech) - 1})
+
+    cached = {"fingerprint": fingerprint, "clips": clips, "duration_ms": round(duration * 1000)}
+    staging = job / manifest.name
+    staging.write_text(json.dumps(cached))
+    staging.replace(manifest)
+    return cached
+
+
 def prepare_presentation(worker, base, key, response):
     """Render every clip before releasing the scheduled opening to the public."""
     output = worker["OUTPUT"]
@@ -202,49 +250,30 @@ def prepare_presentation(worker, base, key, response):
     lease = {name: response[name] for name in ("drop_key", "lease_token")}
     ready = output / "ready"
     ready.mkdir(parents=True, exist_ok=True, mode=0o700)
-    job = Path(tempfile.mkdtemp(prefix=f"script-{response['show_id']}-", dir=output))
-    staged = []
+    show_id = response["show_id"]
+    slots = response.get("adaptive_slots")
+    manifest = output / f"script-{show_id}-prepared.json"
+    fingerprint = sha256(json.dumps([response["script_text"], response.get("presentation_target_ms"), slots]).encode()).hexdigest()
     published = []
+    confirming = False
     try:
-        slots = response.get("adaptive_slots")
-        target_ms = response.get("presentation_target_ms")
-        if slots is None:
-            phrases = [phrase for line in response["script_text"].splitlines()
-                       for phrase in textwrap.wrap(line, width=190, break_long_words=False, break_on_hyphens=False)]
-        else:
-            phrases = re.split(r"(?<=[.!?])\s+|\n+", response["script_text"].strip())
-        phrases = [phrase for phrase in phrases if phrase.strip()]
-        if not phrases or len(phrases) > (420 if slots is not None else 160):
-            raise ValueError("SCRIPT_SEGMENT_LIMIT")
-        if slots:
-            speech = list(adaptive_presentation(worker["synthesize_azure"], phrases, job, target_ms, slots))
-        else:
-            speech = [(wav, samples, None) for wav, samples in timed_script(worker["synthesize_azure"], phrases, job, target_ms)]
-        duration = 0
-        for index, (wav, samples, fallback_slot) in enumerate(speech):
-            seconds = samples / 48000
-            if not 0 < seconds <= 30:
-                raise ScriptLengthError("Script clip is outside the supported duration")
-            clip = worker["render_musetalk"](wav, wav.parent, render_fps=25)
-            verify_clip(clip, seconds)
-            duration += seconds
-            print("SCRIPTED_CLIP_READY", index + 1, len(speech), flush=True)
-            staged.append((clip, {"scripted_show": response["show_id"], "drop_key": lease["drop_key"], "lease_token": lease["lease_token"],
-                                  "question_id": None, "fallback_slot": fallback_slot, "final_segment": index == len(speech) - 1}))
+        cached = render_presentation(worker, response, manifest, fingerprint)
 
-        prepared = {**lease, "presentation_duration_ms": round(duration * 1000)}
+        prepared = {**lease, "presentation_duration_ms": cached["duration_ms"]}
+        confirming = True
         timing = retry_script_request(
             lambda: post(base, "/api/odd-tv/worker/prepared", key, prepared),
-            "SCRIPTED_PREPARE_RETRY", lease["drop_key"],
+            "SCRIPTED_PREPARE_RETRY", lease["drop_key"], (2, 5, 15, 30, 60),
         )
+        confirming = False
         start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
         expiry_key = "end_at" if slots is not None else "qna_start_at"
         expires = datetime.fromisoformat(timing[expiry_key].replace("Z", "+00:00")).timestamp() + 30
-        for index, (clip, metadata) in enumerate(staged):
-            target = ready / f"{job.name}-part-{index:03d}.ready.json"
-            staging = job / target.name
+        for index, metadata in enumerate(cached["clips"]):
+            target = ready / f"script-{show_id}-part-{index:03d}.ready.json"
+            staging = target.with_suffix(".tmp")
             staging.write_text(json.dumps({
-                **metadata, "video": str(clip.resolve()), "play_after": start,
+                **metadata, **lease, "scripted_show": show_id, "question_id": None, "play_after": start,
                 "lease_expires_at": expires,
             }))
             staging.chmod(0o600)
@@ -254,13 +283,13 @@ def prepare_presentation(worker, base, key, response):
             post(base, "/api/odd-tv/worker/queued", key, lease)
         except Exception:
             print("SCRIPTED_QUEUE_RELEASE_FAILED", flush=True)
-        print("SCRIPTED_PRESENTATION_READY", response["show_id"], len(speech), flush=True)
+        print("SCRIPTED_PRESENTATION_READY", show_id, len(cached["clips"]), flush=True)
     except Exception as error:
         for target in published:
             target.unlink(missing_ok=True)
         try:
             post(base, "/api/odd-tv/worker/ack", key, {**lease, "aired": False,
-                 "script_preparation_failed": True,
+                 "script_preparation_failed": not (confirming and is_transient_script_error(error)),
                  "script_error": "script_length" if isinstance(error, ScriptLengthError) else "render_failed",
                  "script_measured_ms": getattr(error, "measured_ms", None)})
         except Exception:
