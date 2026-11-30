@@ -1,5 +1,6 @@
 "use strict";
 const crypto = require("crypto");
+const {MIN_SHOW_MINUTES,MAX_SHOW_MINUTES,ANSWER_SLOT_SECONDS,adaptiveQuestionMinutes}=require("./oddTvAdaptiveSchedule");
 const CHAT_MAX_LENGTH = 200;
 function chatMessageInput(value) {
   const text=String(value||"").replace(/[\x00-\x1f\x7f]+/g," ").replace(/\s+/g," ").trim();
@@ -82,11 +83,15 @@ function init(db) {
     if(!columns.has(column))db.exec(`ALTER TABLE odd_tv_shows ADD COLUMN ${column} TEXT`);
   }
   if(!columns.has("script_measured_ms"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN script_measured_ms INTEGER");
+  if(!columns.has("adaptive_qna"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN adaptive_qna INTEGER NOT NULL DEFAULT 0");
+  const chatColumns=new Set(db.pragma("table_info(odd_tv_chat)").map(column=>column.name));
+  if(!chatColumns.has("answer_text"))db.exec("ALTER TABLE odd_tv_chat ADD COLUMN answer_text TEXT");
+  if(!chatColumns.has("voice_priority"))db.exec("ALTER TABLE odd_tv_chat ADD COLUMN voice_priority INTEGER NOT NULL DEFAULT 0");
   if(!columns.has("script_target_minutes"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN script_target_minutes INTEGER");
 }
-function scriptTargetMinutes(value) {
-  if(!Number.isInteger(value)||value<SCRIPT_MIN_MINUTES||value>SCRIPT_MAX_MINUTES)
-    throw new Error("SCRIPT_SHOW_DURATION_MUST_BE_11_TO_30_MINUTES");
+function scriptTargetMinutes(value,adaptive=false) {
+  if(!Number.isInteger(value)||value<(adaptive?MIN_SHOW_MINUTES:SCRIPT_MIN_MINUTES)||value>SCRIPT_MAX_MINUTES)
+    throw new Error(adaptive?"SCRIPT_SHOW_DURATION_MUST_BE_1_TO_30_MINUTES":"SCRIPT_SHOW_DURATION_MUST_BE_11_TO_30_MINUTES");
   return value;
 }
 function validateProducts(db,market,ids,{pilotMode=false,scripted=false}={}) {
@@ -130,15 +135,16 @@ function pickProducts(db,market) {
   if(selected.length<2)throw new Error("NOT_ENOUGH_ELIGIBLE_PRODUCTS");
   return selected;
 }
-function createShow(db,{market="us",productIds,pilotMode=false,scriptText=null,scheduledAt=null,scriptTarget=null,now=Date.now()}) {
+function createShow(db,{market="us",productIds,pilotMode=false,scriptText=null,scheduledAt=null,scriptTarget=null,adaptive=false,now=Date.now()}) {
   if(typeof pilotMode!=="boolean")throw new Error("INVALID_PILOT_MODE");
   const scripted=scriptText!==null;
   if(scripted&&(pilotMode||typeof scriptText!=="string"||scriptText.trim().length<20||scriptText.length>SCRIPT_MAX_CHARS))
     throw new Error("SCRIPT_MUST_BE_20_TO_24000_CHARACTERS");
   if(scriptTarget!==null){
     if(!scripted)throw new Error("SCRIPT_REQUIRED_FOR_DURATION");
-    scriptTargetMinutes(scriptTarget);
+    scriptTargetMinutes(scriptTarget,adaptive);
   }
+  if(adaptive&&scriptTarget===null)throw new Error("ADAPTIVE_SHOW_REQUIRES_DURATION");
   if(scheduledAt!==null&&(!scripted||typeof scheduledAt!=="string"||!Number.isFinite(Date.parse(scheduledAt))||Date.parse(scheduledAt)<now))
     throw new Error("START_TIME_MUST_BE_IN_THE_FUTURE");
   const ids=validateProducts(db,market,productIds==null&&!scripted?pickProducts(db,market):productIds,{pilotMode,scripted});
@@ -147,8 +153,8 @@ function createShow(db,{market="us",productIds,pilotMode=false,scriptText=null,s
   if(existing)throw new Error("ANOTHER_SHOW_ACTIVE");
   const durationMinutes=pilotMode?PILOT_MINUTES:SHOW_MINUTES;
   const result=db.prepare(
-    "INSERT INTO odd_tv_shows(market,product_ids,duration_minutes,pilot_mode,status,created_at,script_text,scheduled_at,script_target_minutes) VALUES(?,?,?,?, 'draft',?,?,?,?)"
-  ).run(market,JSON.stringify(ids),durationMinutes,pilotMode?1:0,new Date(now).toISOString(),scripted?scriptText.trim():null,scheduledAt,scriptTarget);
+    "INSERT INTO odd_tv_shows(market,product_ids,duration_minutes,pilot_mode,status,created_at,script_text,scheduled_at,script_target_minutes,adaptive_qna) VALUES(?,?,?,?, 'draft',?,?,?,?,?)"
+  ).run(market,JSON.stringify(ids),durationMinutes,pilotMode?1:0,new Date(now).toISOString(),scripted?scriptText.trim():null,scheduledAt,scriptTarget,adaptive?1:0);
   return Number(result.lastInsertRowid);
 }
 function startShow(db,id,{now=Date.now(),warmupMs=0}={}) {
@@ -169,7 +175,7 @@ function startShow(db,id,{now=Date.now(),warmupMs=0}={}) {
   return {show_id:id,state:start>now?"preparing":"live",start_at:new Date(start).toISOString(),end_at:new Date(end).toISOString()};
 }
 function prepareScriptedShow(db,show,durationMs,now=Date.now()) {
-  const target=show.script_target_minutes?show.script_target_minutes*60000-SCRIPT_QNA_MS:null;
+  const target=show.script_target_minutes?show.script_target_minutes*60000-(show.adaptive_qna?0:SCRIPT_QNA_MS):null;
   if(!show.script_text||show.status!=="live"||!Number.isInteger(durationMs)||durationMs<1000||durationMs>(target??5*60*1000)+1000)
     throw new Error("INVALID_SCRIPT_PRESENTATION_DURATION");
   if(target!==null&&Math.abs(durationMs-target)>1000)throw new Error("SCRIPT_PRESENTATION_DURATION_MISMATCH");
@@ -177,8 +183,8 @@ function prepareScriptedShow(db,show,durationMs,now=Date.now()) {
   if(Date.parse(show.end_at)<=now)throw new Error("SCRIPT_PREPARATION_EXPIRED");
   const start=Math.max(now+10000,Date.parse(show.scheduled_at||"")||0);
   const startAt=new Date(start).toISOString();
-  const qnaAt=new Date(start+(target??durationMs)).toISOString();
-  const endAt=new Date(Date.parse(qnaAt)+SCRIPT_QNA_MS).toISOString();
+  const qnaAt=new Date(show.adaptive_qna?start:start+(target??durationMs)).toISOString();
+  const endAt=new Date(show.adaptive_qna?start+target:Date.parse(qnaAt)+SCRIPT_QNA_MS).toISOString();
   const result=db.prepare("UPDATE odd_tv_shows SET start_at=?,qna_start_at=?,end_at=? WHERE id=? AND status='live' AND qna_start_at IS NULL")
     .run(startAt,qnaAt,endAt,show.id);
   if(result.changes!==1)throw new Error("SHOW_PREPARATION_RACE");
@@ -256,6 +262,7 @@ function publicShow(db,market,now=Date.now()) {
     show_id:show.id,state:"live",market:show.market,
     start_at:show.start_at,end_at:show.end_at,
     qna_start_at:show.qna_start_at||null,
+    adaptive_qna:Boolean(show.adaptive_qna),
     seconds_remaining:Math.max(0,Math.ceil((Date.parse(show.end_at)-now)/1000)),
     viewer_count:activeViewerCount(db,show.id,now),
     server_now:new Date(now).toISOString(),
@@ -267,7 +274,7 @@ function postQuestion(db,{showId,sessionId,text,productId=null,now=Date.now()}) 
   const checked=chatMessageInput(text);
   if(checked.error)throw new Error(checked.error);
   if(!sessionId||sessionId.length>128)throw new Error("INVALID_SESSION");
-  const show=db.prepare("SELECT product_ids,start_at,end_at,pilot_mode,script_text,qna_start_at FROM odd_tv_shows WHERE id=?").get(showId);
+  const show=db.prepare("SELECT product_ids,start_at,end_at,pilot_mode,script_text,qna_start_at,adaptive_qna FROM odd_tv_shows WHERE id=?").get(showId);
   if(!show)throw new Error("SHOW_NOT_FOUND");
   if(productId!==null&&!JSON.parse(show.product_ids).includes(Number(productId)))
     throw new Error("INVALID_PRODUCT_FOR_SHOW");
@@ -286,8 +293,8 @@ function postQuestion(db,{showId,sessionId,text,productId=null,now=Date.now()}) 
   ).get(showId,sessionId);
   if(recent&&now-Date.parse(recent.created_at)<8000)throw new Error("CHAT_RATE_LIMIT");
   const queued=db.prepare(
-    "SELECT COUNT(*) AS n FROM odd_tv_chat WHERE show_id=? AND session_id=? AND status='queued'"
-  ).get(showId,sessionId).n;
+    "SELECT COUNT(*) AS n FROM odd_tv_chat WHERE show_id=? AND session_id=? AND status='queued' AND (?=0 OR answer_text IS NULL)"
+  ).get(showId,sessionId,show.adaptive_qna).n;
   if(queued>=3)throw new Error("CHAT_QUEUE_FULL");
   const inserted=db.prepare(
     "INSERT INTO odd_tv_chat(show_id,session_id,author,text,status,created_at,product_id) VALUES(?,?,?,?,'queued',?,?)"
@@ -296,7 +303,7 @@ function postQuestion(db,{showId,sessionId,text,productId=null,now=Date.now()}) 
 }
 function messages(db,showId,after=0) {
   return db.prepare(
-    "SELECT id,author,text,status,created_at FROM odd_tv_chat WHERE show_id=? AND id>? AND status!='hidden' ORDER BY id DESC LIMIT 50"
+    "SELECT chat.id,chat.author,chat.text,chat.status,chat.created_at,chat.answer_text FROM odd_tv_chat chat     JOIN odd_tv_shows show ON show.id=chat.show_id     WHERE chat.show_id=? AND chat.id>? AND chat.status!='hidden' AND (show.adaptive_qna=0 OR chat.answer_text IS NOT NULL) ORDER BY chat.id DESC LIMIT 50"
   ).all(showId,Math.max(0,Number(after)||0)).reverse();
 }
 function nextQuestions(db,showId,limit=3,productId=null) {
@@ -306,6 +313,26 @@ function nextQuestions(db,showId,limit=3,productId=null) {
   ).all(showId,Number(productId),count);
   return db.prepare("SELECT id,text,product_id,created_at FROM odd_tv_chat WHERE show_id=? AND status='queued' ORDER BY id ASC LIMIT ?")
     .all(showId,count);
+}
+function adaptiveQuestions(db,showId,includeSkipped=false) {
+  return db.prepare("SELECT id,text,answer_text,voice_priority,created_at FROM odd_tv_chat WHERE show_id=? AND status='queued' AND answer_text IS NOT NULL AND (?=1 OR voice_priority>=0) ORDER BY voice_priority DESC,id ASC LIMIT 50").all(showId,includeSkipped?1:0);
+}
+function setVoicePriority(db,showId,questionId,priority) {
+  return db.transaction(()=>{
+    const updated=db.prepare("UPDATE odd_tv_chat SET voice_priority=? WHERE id=? AND show_id=? AND status='queued' AND answer_text IS NOT NULL")
+      .run(priority,questionId,showId);
+    if(updated.changes&&priority===1)
+      db.prepare("UPDATE odd_tv_chat SET voice_priority=0 WHERE show_id=? AND voice_priority=1 AND id!=?").run(showId,questionId);
+    return updated.changes===1;
+  })();
+}
+function adaptiveSlot(show,now) {
+  const start=Date.parse(show.start_at);
+  for(const slotMinute of adaptiveQuestionMinutes(show.script_target_minutes)){
+    const playAt=start+slotMinute*60000;
+    if(now>=start&&now>=playAt-75000&&now<playAt-8000)return {slotMinute,playAt};
+  }
+  return null;
 }
 function nextQuestion(db,showId) {
   return nextQuestions(db,showId,1)[0]||null;
@@ -368,4 +395,4 @@ function markSent(db,showId,questionIds,now=Date.now()) {
     })();
   } catch { return false; }
 }
-module.exports={SHOW_MINUTES,SCRIPT_MAX_CHARS,scriptTargetMinutes,init,validateProducts,pickProducts,createShow,startShow,prepareScriptedShow,currentShow,workerShow,publicChannelStatus,currentProduct,productById,publicShow,activeViewerCount,postQuestion,messages,nextQuestion,nextQuestions,productPresentationDue,markProductPresented,setBroadcastDesired,getBroadcastControl,updateBroadcastHeartbeat,markSent};
+module.exports={SHOW_MINUTES,ANSWER_SLOT_SECONDS,adaptiveQuestionMinutes,adaptiveQuestions,setVoicePriority,adaptiveSlot,SCRIPT_MAX_CHARS,scriptTargetMinutes,init,validateProducts,pickProducts,createShow,startShow,prepareScriptedShow,currentShow,workerShow,publicChannelStatus,currentProduct,productById,publicShow,activeViewerCount,postQuestion,messages,nextQuestion,nextQuestions,productPresentationDue,markProductPresented,setBroadcastDesired,getBroadcastControl,updateBroadcastHeartbeat,markSent};
