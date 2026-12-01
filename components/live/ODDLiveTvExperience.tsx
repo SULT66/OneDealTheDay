@@ -84,9 +84,7 @@ export function ODDLiveTvExperience({
           <span className={live?styles.liveBadge:styles.offlineBadge}><span/>{live?"Live":"Standby"}</span>
         </div>
         {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
-        {!show?<p className={styles.waiting}>The next discovery is coming soon.</p>:null}
         <div className={styles.toolbar}>
-          <span className={styles.stageLabel}>ODD <strong>LIVE</strong></span>
           <div className={styles.controls}>
             {!compact?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Return to normal size":"Enlarge live player"} aria-pressed={expanded} title={expanded?"Normal size":"Theater mode"}><LiveIcon name="size"/></button>:null}
             <button type="button" onClick={onFullscreen} aria-label="Watch full screen" title="Full screen"><LiveIcon name="fullscreen"/></button>
@@ -97,14 +95,16 @@ export function ODDLiveTvExperience({
       {!compact?<aside className={styles.sidebar} aria-label="Featured product">
         <section className={styles.productSection} aria-label="Currently featured product">
           <div className={styles.sectionLabel}><span className={styles.accentDot}/>{product?"IN THE SPOTLIGHT":"COMING UP"}
-            {show?<span className={styles.productCount}>{show.product_index||1} / {show.product_count||1}</span>:null}
+            {show&&show.product_count>1?<span className={styles.productCount}>{show.product_index} / {show.product_count}</span>:null}
           </div>
           {product?<>
             {product.image_url?<div className={styles.productImage}><img src={product.image_url} alt={product.title} loading="eager"/></div>:null}
+            <div className={styles.productDetails}>
             <p className={styles.retailer}>{product.retailer_name||product.brand||"Featured find"}</p>
             <h3 className={styles.productTitle}>{product.title}</h3>
             {price&&product.price_verified?<p className={styles.price}>{price}</p>:null}
             {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.shopButton}>Shop this find <LiveIcon name="arrow"/></a>:null}
+            </div>
             <p className={styles.shopNote}>Purchase on the store’s website. Final price and availability may change.</p>
           </>:<div className={styles.emptyProduct}><LiveIcon name="bag"/><h3>Your next great find</h3><p>Featured product details will appear here when the show starts.</p></div>}
         </section>

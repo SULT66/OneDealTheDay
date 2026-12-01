@@ -56,7 +56,6 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
               <h2>Live Drop</h2>
             </div>
           </div>
-          <p className={styles.headerNote}>Discover today’s featured product.</p>
         </header>:null}
         <ODDLiveTvExperience
           market={market}
