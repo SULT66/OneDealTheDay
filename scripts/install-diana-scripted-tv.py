@@ -227,6 +227,9 @@ def render_presentation(worker, response, manifest, fingerprint):
         speech = list(adaptive_presentation(worker["synthesize_azure"], phrases, job, target_ms, slots))
     else:
         speech = [(wav, samples, None) for wav, samples in timed_script(worker["synthesize_azure"], phrases, job, target_ms)]
+    narration = iter(phrases)
+    filler_captions = {minute: SLOT_FILLERS[index % len(SLOT_FILLERS)]
+                       for index, minute in enumerate(slots or [])}
     duration = 0
     for index, (wav, samples, fallback_slot) in enumerate(speech):
         seconds = samples / 48000
@@ -237,6 +240,7 @@ def render_presentation(worker, response, manifest, fingerprint):
         duration += seconds
         print("SCRIPTED_CLIP_READY", index + 1, len(speech), flush=True)
         clips.append({"video": str(clip.resolve()), "fallback_slot": fallback_slot,
+                      "caption_text": next(narration) if fallback_slot is None else filler_captions[fallback_slot],
                       "final_segment": index == len(speech) - 1})
 
     cached = {"fingerprint": fingerprint, "clips": clips, "duration_ms": round(duration * 1000)}
@@ -444,6 +448,62 @@ def active_scripted_show(show_id, environ):
     return state.get("desired_state") == "running" and state.get("show_id") == show_id
 
 
+def draw_scripted_captions(frames, text):
+    """Attach the caption to its spoken clip in the outgoing video."""
+    from PIL import Image, ImageDraw, ImageFont
+    import numpy as np
+
+    lines = textwrap.wrap(" ".join(text.split()), width=36)
+    if not frames or not lines:
+        return
+    height, width = frames[0].shape[:2]
+    size = max(12, round(min(width * 0.036, height * 0.066)))
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
+    except OSError:
+        font = ImageFont.load_default()
+    cues = ["\n".join(lines[index:index + 2]) for index in range(0, len(lines), 2)]
+    weight = sum(map(len, cues))
+    cumulative = 0
+    first = 0
+    pad = size // 3
+    dimmed = (np.arange(256) * 0.22).astype(np.uint8)
+    for cue in cues:
+        cumulative += len(cue)
+        end = round(cumulative * len(frames) / weight)
+        layer = Image.new("L", (width, height))
+        draw = ImageDraw.Draw(layer)
+        bounds = draw.multiline_textbbox((0, 0), cue, font=font, spacing=4)
+        cue_width = bounds[2] - bounds[0]
+        cue_height = bounds[3] - bounds[1]
+        box_width = min(width, cue_width + 2 * pad)
+        box_height = cue_height + 2 * pad
+        x = (width - box_width) // 2
+        y = max(0, round(height * 0.78) - box_height)
+        draw.multiline_text(((width - cue_width) // 2 - bounds[0], y + pad - bounds[1]),
+                            cue, fill=255, font=font, spacing=4, align="center")
+        mask = np.asarray(layer)[y:y + box_height, x:x + box_width]
+        for frame in frames[first:end]:
+            area = frame[y:y + box_height, x:x + box_width]
+            np.maximum(dimmed[area], mask[:, :, None], out=area)
+        first = end
+
+
+def patch_scripted_captions(player):
+    if "from odd_live_scripted import draw_scripted_captions" in player:
+        return player
+    anchor = "            decoded_jobs.put((name,info,frames,audio))"
+    if player.count(anchor) != 1:
+        raise SystemExit("Unexpected Diana clip buffer. No files changed.")
+    return player.replace(anchor, '''            if info.get("scripted_show") and info.get("caption_text"):
+                from odd_live_scripted import draw_scripted_captions
+                try:
+                    draw_scripted_captions(frames,info["caption_text"])
+                except (ImportError, OSError, ValueError) as error:
+                    print("SCRIPTED_CAPTION_FAILED",type(error).__name__,flush=True)
+''' + anchor, 1)
+
+
 def install():
     home = Path.home() / "odd-ai-humans"
     root = home / "gpu-worker"
@@ -530,6 +590,7 @@ def install():
     source, play_source = patch_qna(source, play_source)
     source = patch_tv_delivery(source)
     source, play_source = patch_adaptive_qna(source, play_source)
+    play_source = patch_scripted_captions(play_source)
     poll_marker = '        payload["request_id"] = os.urandom(12).hex()'
     if source.count(poll_marker) != 1:
         raise SystemExit("Unexpected Diana TV poll request. No files changed.")
