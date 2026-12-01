@@ -84,6 +84,7 @@ function init(db) {
   }
   if(!columns.has("script_measured_ms"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN script_measured_ms INTEGER");
   if(!columns.has("adaptive_qna"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN adaptive_qna INTEGER NOT NULL DEFAULT 0");
+  if(!columns.has("presentation_only"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN presentation_only INTEGER NOT NULL DEFAULT 0");
   const chatColumns=new Set(db.pragma("table_info(odd_tv_chat)").map(column=>column.name));
   if(!chatColumns.has("answer_text"))db.exec("ALTER TABLE odd_tv_chat ADD COLUMN answer_text TEXT");
   if(!chatColumns.has("voice_priority"))db.exec("ALTER TABLE odd_tv_chat ADD COLUMN voice_priority INTEGER NOT NULL DEFAULT 0");
@@ -135,15 +136,16 @@ function pickProducts(db,market) {
   if(selected.length<2)throw new Error("NOT_ENOUGH_ELIGIBLE_PRODUCTS");
   return selected;
 }
-function createShow(db,{market="us",productIds,pilotMode=false,scriptText=null,scheduledAt=null,scriptTarget=null,adaptive=false,now=Date.now()}) {
+function createShow(db,{market="us",productIds,pilotMode=false,scriptText=null,scheduledAt=null,scriptTarget=null,adaptive=false,presentationOnly=false,now=Date.now()}) {
   if(typeof pilotMode!=="boolean")throw new Error("INVALID_PILOT_MODE");
   const scripted=scriptText!==null;
   if(scripted&&(pilotMode||typeof scriptText!=="string"||scriptText.trim().length<20||scriptText.length>SCRIPT_MAX_CHARS))
     throw new Error("SCRIPT_MUST_BE_20_TO_24000_CHARACTERS");
   if(scriptTarget!==null){
     if(!scripted)throw new Error("SCRIPT_REQUIRED_FOR_DURATION");
-    scriptTargetMinutes(scriptTarget,adaptive);
+    scriptTargetMinutes(scriptTarget,adaptive||presentationOnly);
   }
+  if(presentationOnly&&(!scripted||scriptTarget===null))throw new Error("PRESENTATION_REQUIRES_SCRIPT_AND_DURATION");
   if(adaptive&&scriptTarget===null)throw new Error("ADAPTIVE_SHOW_REQUIRES_DURATION");
   if(scheduledAt!==null&&(!scripted||typeof scheduledAt!=="string"||!Number.isFinite(Date.parse(scheduledAt))||Date.parse(scheduledAt)<now))
     throw new Error("START_TIME_MUST_BE_IN_THE_FUTURE");
@@ -153,13 +155,14 @@ function createShow(db,{market="us",productIds,pilotMode=false,scriptText=null,s
   if(existing)throw new Error("ANOTHER_SHOW_ACTIVE");
   const durationMinutes=pilotMode?PILOT_MINUTES:SHOW_MINUTES;
   const result=db.prepare(
-    "INSERT INTO odd_tv_shows(market,product_ids,duration_minutes,pilot_mode,status,created_at,script_text,scheduled_at,script_target_minutes,adaptive_qna) VALUES(?,?,?,?, 'draft',?,?,?,?,?)"
-  ).run(market,JSON.stringify(ids),durationMinutes,pilotMode?1:0,new Date(now).toISOString(),scripted?scriptText.trim():null,scheduledAt,scriptTarget,adaptive?1:0);
+    "INSERT INTO odd_tv_shows(market,product_ids,duration_minutes,pilot_mode,status,created_at,script_text,scheduled_at,script_target_minutes,adaptive_qna,presentation_only) VALUES(?,?,?,?, 'draft',?,?,?,?,?,?)"
+  ).run(market,JSON.stringify(ids),durationMinutes,pilotMode?1:0,new Date(now).toISOString(),scripted?scriptText.trim():null,scheduledAt,scriptTarget,adaptive?1:0,presentationOnly?1:0);
   return Number(result.lastInsertRowid);
 }
-function startShow(db,id,{now=Date.now(),warmupMs=0}={}) {
+function startShow(db,id,{now=Date.now(),warmupMs=0,presentationOnly=false}={}) {
   const show=db.prepare("SELECT * FROM odd_tv_shows WHERE id=? AND status='draft'").get(id);
   if(!show)throw new Error("SHOW_NOT_DRAFT");
+  if(presentationOnly&&!show.script_text)throw new Error("PRESENTATION_REQUIRES_SCRIPT");
   const active=db.prepare("SELECT id FROM odd_tv_shows WHERE status='live' AND end_at>? LIMIT 1")
     .get(new Date(now).toISOString());
   if(active)throw new Error("ANOTHER_SHOW_ACTIVE");
@@ -169,13 +172,18 @@ function startShow(db,id,{now=Date.now(),warmupMs=0}={}) {
   const durationMinutes=Math.max(1,Math.min(SHOW_MINUTES,Number(show.duration_minutes)||SHOW_MINUTES));
   const end=start+(show.script_text?SCRIPT_PREPARATION_WINDOW_MS:durationMinutes*60000);
   const result=db.prepare(
-    "UPDATE odd_tv_shows SET status='live',start_at=?,end_at=? WHERE id=? AND status='draft'"
-  ).run(new Date(start).toISOString(),new Date(end).toISOString(),id);
+    "UPDATE odd_tv_shows SET status='live',start_at=?,end_at=?,presentation_only=?,adaptive_qna=? WHERE id=? AND status='draft'"
+  ).run(new Date(start).toISOString(),new Date(end).toISOString(),presentationOnly?1:show.presentation_only,
+    presentationOnly?0:show.adaptive_qna,id);
   if(result.changes!==1)throw new Error("SHOW_START_RACE");
   return {show_id:id,state:start>now?"preparing":"live",start_at:new Date(start).toISOString(),end_at:new Date(end).toISOString()};
 }
+function presentationTargetMs(show) {
+  if(!show.script_target_minutes)return null;
+  return show.script_target_minutes*60000-(show.presentation_only||show.adaptive_qna?0:SCRIPT_QNA_MS);
+}
 function prepareScriptedShow(db,show,durationMs,now=Date.now()) {
-  const target=show.script_target_minutes?show.script_target_minutes*60000-(show.adaptive_qna?0:SCRIPT_QNA_MS):null;
+  const target=presentationTargetMs(show);
   if(!show.script_text||show.status!=="live"||!Number.isInteger(durationMs)||durationMs<1000||durationMs>(target??5*60*1000)+1000)
     throw new Error("INVALID_SCRIPT_PRESENTATION_DURATION");
   if(target!==null&&Math.abs(durationMs-target)>1000)throw new Error("SCRIPT_PRESENTATION_DURATION_MISMATCH");
@@ -184,7 +192,7 @@ function prepareScriptedShow(db,show,durationMs,now=Date.now()) {
   const start=Math.max(now+10000,Date.parse(show.scheduled_at||"")||0);
   const startAt=new Date(start).toISOString();
   const qnaAt=new Date(show.adaptive_qna?start:start+(target??durationMs)).toISOString();
-  const endAt=new Date(show.adaptive_qna?start+target:Date.parse(qnaAt)+SCRIPT_QNA_MS).toISOString();
+  const endAt=new Date(show.presentation_only||show.adaptive_qna?start+(target??durationMs):Date.parse(qnaAt)+SCRIPT_QNA_MS).toISOString();
   const result=db.prepare("UPDATE odd_tv_shows SET start_at=?,qna_start_at=?,end_at=? WHERE id=? AND status='live' AND qna_start_at IS NULL")
     .run(startAt,qnaAt,endAt,show.id);
   if(result.changes!==1)throw new Error("SHOW_PREPARATION_RACE");
@@ -261,8 +269,6 @@ function publicShow(db,market,now=Date.now()) {
   return {
     show_id:show.id,state:"live",market:show.market,
     start_at:show.start_at,end_at:show.end_at,
-    qna_start_at:show.qna_start_at||null,
-    adaptive_qna:Boolean(show.adaptive_qna),
     seconds_remaining:Math.max(0,Math.ceil((Date.parse(show.end_at)-now)/1000)),
     viewer_count:activeViewerCount(db,show.id,now),
     server_now:new Date(now).toISOString(),
@@ -395,4 +401,4 @@ function markSent(db,showId,questionIds,now=Date.now()) {
     })();
   } catch { return false; }
 }
-module.exports={SHOW_MINUTES,ANSWER_SLOT_SECONDS,adaptiveQuestionMinutes,adaptiveQuestions,setVoicePriority,adaptiveSlot,SCRIPT_MAX_CHARS,scriptTargetMinutes,init,validateProducts,pickProducts,createShow,startShow,prepareScriptedShow,currentShow,workerShow,publicChannelStatus,currentProduct,productById,publicShow,activeViewerCount,postQuestion,messages,nextQuestion,nextQuestions,productPresentationDue,markProductPresented,setBroadcastDesired,getBroadcastControl,updateBroadcastHeartbeat,markSent};
+module.exports={SHOW_MINUTES,ANSWER_SLOT_SECONDS,adaptiveQuestionMinutes,adaptiveQuestions,setVoicePriority,adaptiveSlot,SCRIPT_MAX_CHARS,scriptTargetMinutes,init,validateProducts,pickProducts,createShow,startShow,presentationTargetMs,prepareScriptedShow,currentShow,workerShow,publicChannelStatus,currentProduct,productById,publicShow,activeViewerCount,postQuestion,messages,nextQuestion,nextQuestions,productPresentationDue,markProductPresented,setBroadcastDesired,getBroadcastControl,updateBroadcastHeartbeat,markSent};
