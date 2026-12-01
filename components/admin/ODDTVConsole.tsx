@@ -9,7 +9,7 @@ type BroadcastStatus={
   controller_online:boolean;
   last_seen:string|null;
   detail:string;
-  show?:{id:number;start_at:string;end_at:string;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;phase:"rendering"|"scheduled"|"live"|"error"}|null;
+  show?:{id:number;start_at:string;end_at:string|null;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;phase:"rendering"|"ready"|"starting"|"scheduled"|"live"|"error"}|null;
 };
 
 type CatalogProduct={
@@ -39,6 +39,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
   const [controlBusy,setControlBusy]=useState(false);
   const [script,setScript]=useState("");
   const [scheduledAt,setScheduledAt]=useState("");
+  const [readyStartAt,setReadyStartAt]=useState("");
   const [duration,setDuration]=useState("10");
   const [generating,setGenerating]=useState(false);
   const productLimit=1;
@@ -185,7 +186,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       const headers={"Content-Type":"application/json","X-Admin-Key":adminKey};
       const create=await fetch("/api/admin/odd-tv/show",{
         method:"POST",headers,
-        body:JSON.stringify({market,product_ids:selected,script,scheduled_at:scheduled?.toISOString()??null,duration_minutes:totalMinutes}),
+        body:JSON.stringify({market,product_ids:selected,script,scheduled_at:scheduled?.toISOString()??null,duration_minutes:totalMinutes,manual_start:!scheduled}),
       });
       const draft=await create.json().catch(()=>({}));
       if(!create.ok)throw new Error(draft.error||"Could not create the ODD Live show.");
@@ -229,10 +230,32 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       if(!response.ok)throw new Error(result.error||"Could not start the saved show.");
       setRetryShowId(null);
       try{window.sessionStorage.removeItem("odd-live-pending-show");}catch{}
-      setNotice("Preparing the live host. The show goes on air when the opening is ready.");
+      setNotice("Diana is preparing the presentation.");
+      await refreshBroadcast();
     }catch(error){
       setNotice(error instanceof Error?error.message:"Could not start the saved show.");
     }finally{setBusy(false);}
+  }
+
+  async function releaseShow(show:number,when:string|null) {
+    const scheduled=when===null?null:new Date(when);
+    if(scheduled&&(!Number.isFinite(scheduled.getTime())||scheduled.getTime()<=Date.now())){
+      setNotice("Choose a future start time.");return;
+    }
+    setControlBusy(true);setNotice("");
+    try{
+      const response=await fetch("/api/admin/odd-tv/show/"+encodeURIComponent(String(show))+"/release",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","X-Admin-Key":adminKey},
+        body:JSON.stringify({scheduled_at:scheduled?.toISOString()??null}),
+      });
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(result.error||"Could not release the presentation.");
+      setNotice("Diana is preparing playback.");
+      setReadyStartAt("");
+      await refreshBroadcast();
+    }catch(error){setNotice(error instanceof Error?error.message:"Could not release the presentation.");}
+    finally{setControlBusy(false);}
   }
 
   const selectedProducts=selected.map(id=>products.find(product=>product.id===id)).filter((product):product is CatalogProduct=>Boolean(product));
@@ -268,12 +291,21 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           :broadcast.show.error==="update_required"?"Update the Diana worker to render this show."
           :"Diana could not render the presentation. Stop the stream before retrying.")
           :broadcast.show.phase==="rendering"?"Rendering the presentation on Diana"
+          :broadcast.show.phase==="ready"?"Video ready"
+          :broadcast.show.phase==="starting"?"Preparing playback on Diana"
           :broadcast.show.phase==="scheduled"?`Scheduled for ${new Date(broadcast.show.start_at).toLocaleString()}`
           :"Presentation on air"}
         </p>
         {(broadcast.show.phase==="rendering"||broadcast.show.phase==="error")&&broadcast.show.scheduled_at?<p className="mt-1 text-xs text-fg-muted">
           Requested start {new Date(broadcast.show.scheduled_at).toLocaleString()}
         </p>:null}
+        {broadcast.show.phase==="ready"?<div className="mt-3 flex flex-wrap items-end gap-3">
+          <button type="button" disabled={controlBusy||!broadcast.controller_online} onClick={()=>void releaseShow(broadcast.show!.id,null)} className="rounded-full bg-lime px-4 py-2 text-sm font-bold text-ink disabled:opacity-50">Go live</button>
+          <label className="block text-sm">Start time (local)
+            <input type="datetime-local" value={readyStartAt} disabled={controlBusy} onChange={event=>setReadyStartAt(event.target.value)} className="mt-1 block rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"/>
+          </label>
+          <button type="button" disabled={controlBusy||!broadcast.controller_online||!readyStartAt} onClick={()=>void releaseShow(broadcast.show!.id,readyStartAt)} className="rounded-full border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50">Schedule</button>
+        </div>:null}
         {broadcast.show.script?<details className="mt-2 text-sm">
           <summary className="cursor-pointer font-semibold">Chloe’s saved script</summary>
           <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap">{broadcast.show.script}</p>
@@ -310,7 +342,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       </div>
       <div className="mt-4 space-y-3 rounded-xl border border-border p-4">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="block"><span className="text-sm font-semibold">Start time (local)</span>
+          <label className="block"><span className="text-sm font-semibold">Start time (optional)</span>
             <input type="datetime-local" value={scheduledAt} disabled={busy} onChange={event=>setScheduledAt(event.target.value)} className="mt-1 block rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"/>
           </label>
           <label className="block"><span className="text-sm font-semibold">Total show length (min)</span>
@@ -326,7 +358,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
         <p className="text-xs text-fg-muted">{scriptWords} words{validDuration?` · aim for about ${targetWords}`:""}</p>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch()} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scheduledAt?"Schedule show":"Prepare and start show"}</button>
+        <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch()} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scheduledAt?"Schedule show":"Prepare video"}</button>
         {retryShowId!==null?<button type="button" disabled={busy} onClick={()=>void retryStart(retryShowId)} className="rounded-full border border-border px-4 py-2.5 text-sm font-semibold text-fg disabled:opacity-50">Retry Show {retryShowId}</button>:null}
         <span className="text-sm text-fg-muted">{selected.length}/{productLimit} products selected</span>
       </div>

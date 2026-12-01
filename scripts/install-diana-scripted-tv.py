@@ -208,6 +208,9 @@ def render_presentation(worker, response, manifest, fingerprint):
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
+    if response.get("reuse_prepared_clips"):
+        raise RuntimeError("PREPARED_CLIPS_MISSING")
+
     job = Path(tempfile.mkdtemp(prefix=f"script-{response['show_id']}-", dir=output))
     clips = []
     slots = response.get("adaptive_slots")
@@ -259,13 +262,17 @@ def prepare_presentation(worker, base, key, response):
     try:
         cached = render_presentation(worker, response, manifest, fingerprint)
 
-        prepared = {**lease, "presentation_duration_ms": cached["duration_ms"]}
+        prepared = {**lease, "presentation_duration_ms": cached["duration_ms"],
+                    "hold_for_release": bool(response.get("hold_for_release"))}
         confirming = True
         timing = retry_script_request(
             lambda: post(base, "/api/odd-tv/worker/prepared", key, prepared),
             "SCRIPTED_PREPARE_RETRY", lease["drop_key"], (2, 5, 15, 30, 60),
         )
         confirming = False
+        if timing.get("held") is True:
+            print("SCRIPTED_PRESENTATION_HELD", show_id, len(cached["clips"]), flush=True)
+            return
         start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
         expiry_key = "end_at" if slots is not None else "qna_start_at"
         expires = datetime.fromisoformat(timing[expiry_key].replace("Z", "+00:00")).timestamp() + 30
@@ -523,6 +530,11 @@ def install():
     source, play_source = patch_qna(source, play_source)
     source = patch_tv_delivery(source)
     source, play_source = patch_adaptive_qna(source, play_source)
+    poll_marker = '        payload["request_id"] = os.urandom(12).hex()'
+    if source.count(poll_marker) != 1:
+        raise SystemExit("Unexpected Diana TV poll request. No files changed.")
+    if 'payload["prepare_only_version"]' not in source:
+        source = source.replace(poll_marker, poll_marker + '\n        payload["prepare_only_version"] = 1', 1)
     changes = [(module, Path(__file__).read_text()), (renderer, render_source), (program, play_source), (path, source)]
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     for target, code in changes:
