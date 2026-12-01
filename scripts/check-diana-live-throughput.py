@@ -316,14 +316,76 @@ def write_preview_audio(samples, destination, fps):
 
 @contextmanager
 def browser_preview(audio, fps, port):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Condition, Thread
+
     encoder = None
     geometry = None
+    reader = None
+    changed = Condition()
+    video = bytearray()
+    finished = False
+    errors = []
+    buffer_limit = 128 * 1024 * 1024
+
+    class PreviewHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/":
+                page = (b'<!doctype html><meta charset="utf-8"><title>Chloe preview</title>'
+                        b'<body style="background:#111;color:#fff;font:16px sans-serif;text-align:center">'
+                        b'<h1>Chloe preview</h1><video controls autoplay playsinline '
+                        b'style="width:min(96vw,1100px)" src="/chloe.webm"></video></body>')
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+            elif self.path == "/chloe.webm":
+                self.send_response(200)
+                self.send_header("Content-Type", "video/webm")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                offset = 0
+                try:
+                    while True:
+                        with changed:
+                            changed.wait_for(lambda: offset < len(video) or finished)
+                            chunk = bytes(video[offset:offset + 65536])
+                        if not chunk:
+                            return
+                        self.wfile.write(chunk)
+                        offset += len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            else:
+                self.send_error(404)
+
+    def read_output():
+        nonlocal finished
+        try:
+            with encoder.stdout as stream:
+                while chunk := stream.read1(65536):
+                    with changed:
+                        if len(video) + len(chunk) > buffer_limit:
+                            raise ValueError("Preview exceeded its memory buffer.")
+                        video.extend(chunk)
+                        changed.notify_all()
+        except (OSError, ValueError) as error:
+            errors.append(error)
+            encoder.kill()
+        finally:
+            with changed:
+                finished = True
+                changed.notify_all()
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), PreviewHandler)
+    server_thread = Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
 
     def send(width, height, pixels):
-        nonlocal encoder, geometry
+        nonlocal encoder, geometry, reader
         if encoder is None:
             geometry = (width, height)
-            url = f"http://127.0.0.1:{port}/chloe.webm"
             encoder = subprocess.Popen([
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
                 "-readrate", "1", "-f", "rawvideo", "-pixel_format", "bgr24",
@@ -332,21 +394,27 @@ def browser_preview(audio, fps, port):
                 "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-threads", "4",
                 "-pix_fmt", "yuv420p", "-g", str(fps), "-lag-in-frames", "0", "-b:v", "4M",
                 "-c:a", "libopus", "-f", "webm", "-live", "1", "-flush_packets", "1",
-                "-content_type", "video/webm", "-listen", "1", url,
-            ], stdin=subprocess.PIPE)
-            print(f"RAW_LIVE_PREVIEW open={url}", flush=True)
+                "pipe:1",
+            ], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            reader = Thread(target=read_output, daemon=True)
+            reader.start()
         if (width, height) != geometry:
             raise ValueError("Preview frame dimensions changed.")
         encoder.stdin.write(pixels)
 
     try:
+        print(f"RAW_LIVE_PREVIEW open=http://127.0.0.1:{port}/", flush=True)
         yield send
         if encoder is None:
             raise RuntimeError("Preview encoder received no frames.")
         encoder.stdin.close()
         if encoder.wait(timeout=20) != 0:
-            raise RuntimeError("Preview encoder failed.")
-        print("RAW_LIVE_PREVIEW_DONE", flush=True)
+            raise RuntimeError("Preview encoder failed.") from (errors[0] if errors else None)
+        reader.join(timeout=5)
+        if errors or reader.is_alive() or not video:
+            raise RuntimeError("Preview video was not collected.") from (errors[0] if errors else None)
+        print("RAW_LIVE_PREVIEW_DONE replay_available_s=120", flush=True)
+        time.sleep(120)
     finally:
         if encoder is not None and encoder.poll() is None:
             encoder.kill()
@@ -356,6 +424,11 @@ def browser_preview(audio, fps, port):
                 encoder.stdin.close()
             except BrokenPipeError:
                 pass
+        with changed:
+            finished = True
+            changed.notify_all()
+        server.shutdown()
+        server.server_close()
 
 
 def main():
@@ -475,7 +548,7 @@ def main():
                                 raise ValueError(f"Preview phrase {index} has {sent} frames, expected {count}.")
                 elif samples:
                     probe_sequence(listener, queue_path, process, samples, options.fps, options.max_buffer)
-            except (ValueError, OSError, EOFError, RuntimeError) as error:
+            except (ValueError, OSError, EOFError, RuntimeError, subprocess.TimeoutExpired) as error:
                 print(f"RAW_LIVE_FAILED {error} log={log_path}", file=sys.stderr)
                 with log_path.open(errors="replace") as output:
                     for line in deque(output, maxlen=35):
