@@ -1,4 +1,5 @@
 """Install prepared ODD Live TV playback into Diana's existing host worker."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from hashlib import sha256
 from http.client import IncompleteRead
@@ -21,21 +22,34 @@ class ScriptLengthError(ValueError):
 
 
 def synthesize_script(synthesize, phrases, job, rate_percent=2):
-    speech = []
-    for index, phrase in enumerate(phrases):
+    def synthesize_part(item):
+        index, phrase = item
         part = job / f"part-{index:03d}"
         part.mkdir(exist_ok=True, mode=0o700)
         wav = part / "speech.wav"
         options = {} if rate_percent == 2 else {"rate_percent": rate_percent}
         retry_script_request(
             lambda: synthesize(phrase, wav, **options),
-            "SCRIPTED_TTS_RETRY", f"clip={index + 1}",
+            "SCRIPTED_TTS_RETRY", f"clip={index + 1}", retry_rate_limit=True,
         )
         with wave.open(str(wav), "rb") as audio:
             if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (48000, 1, 2):
                 raise ValueError("SCRIPT_AUDIO_FORMAT")
-            speech.append((wav, audio.getnframes()))
-    return speech
+            return wav, audio.getnframes()
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        return list(executor.map(synthesize_part, enumerate(phrases)))
+
+
+def combine_short_sentences(phrases):
+    """Reduce GPU jobs while keeping adjacent complete sentences together."""
+    grouped = []
+    for phrase in phrases:
+        if grouped and len(grouped[-1]) + 1 + len(phrase) <= 170:
+            grouped[-1] += " " + phrase
+        else:
+            grouped.append(phrase)
+    return grouped
 
 
 def timed_script(synthesize, phrases, job, target_ms):
@@ -119,13 +133,14 @@ def is_transient_script_error(error):
     return isinstance(error, (TimeoutError, URLError, ConnectionError, IncompleteRead))
 
 
-def retry_script_request(send, label, item, delays=(2, 5)):
+def retry_script_request(send, label, item, delays=(2, 5), *, retry_rate_limit=False):
     """Retry one speech or preparation request without replaying its job."""
     for attempt in range(len(delays) + 1):
         try:
             return send()
         except Exception as error:
-            if not is_transient_script_error(error) or attempt == len(delays):
+            rate_limited = retry_rate_limit and isinstance(error, HTTPError) and error.code == 429
+            if attempt == len(delays) or not (rate_limited or is_transient_script_error(error)):
                 raise
             reason = f"HTTP_{error.code}" if isinstance(error, HTTPError) else type(error).__name__
         print(label, item, attempt + 1, reason, flush=True)
@@ -242,12 +257,18 @@ def render_presentation(worker, response, manifest, fingerprint):
     else:
         phrases = re.split(r"(?<=[.!?])\s+|\n+", response["script_text"].strip())
     phrases = [phrase for phrase in phrases if phrase.strip()]
+    if slots == []:
+        phrases = combine_short_sentences(phrases)
     if not phrases or len(phrases) > (420 if slots is not None else 160):
         raise ValueError("SCRIPT_SEGMENT_LIMIT")
+    started = time.monotonic()
     if slots:
         speech = list(adaptive_presentation(worker["synthesize_azure"], phrases, job, target_ms, slots))
     else:
         speech = [(wav, samples, None) for wav, samples in timed_script(worker["synthesize_azure"], phrases, job, target_ms)]
+    print("SCRIPTED_AUDIO_READY", response["show_id"], len(speech),
+          f"seconds={time.monotonic() - started:.2f}", flush=True)
+    started = time.monotonic()
     narration = iter(phrases)
     filler_captions = {minute: SLOT_FILLERS[index % len(SLOT_FILLERS)]
                        for index, minute in enumerate(slots or [])}
@@ -272,6 +293,8 @@ def render_presentation(worker, response, manifest, fingerprint):
     staging = job / manifest.name
     staging.write_text(json.dumps(cached))
     staging.replace(manifest)
+    print("SCRIPTED_VIDEO_READY", response["show_id"], len(clips),
+          f"seconds={time.monotonic() - started:.2f}", flush=True)
     return cached
 
 
@@ -478,11 +501,11 @@ def draw_scripted_captions(frames, text):
     from PIL import Image, ImageDraw, ImageFont
     import numpy as np
 
-    lines = textwrap.wrap(" ".join(text.split()), width=36)
+    lines = textwrap.wrap(" ".join(text.split()), width=40)
     if not frames or not lines:
         return
     height, width = frames[0].shape[:2]
-    size = max(12, round(min(width * 0.036, height * 0.066)))
+    size = max(12, round(min(width * 0.024, height * 0.045)))
     try:
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
     except OSError:
@@ -504,7 +527,7 @@ def draw_scripted_captions(frames, text):
         box_width = min(width, cue_width + 2 * pad)
         box_height = cue_height + 2 * pad
         x = (width - box_width) // 2
-        y = max(0, round(height * 0.78) - box_height)
+        y = max(0, round(height * 0.83) - box_height)
         draw.multiline_text(((width - cue_width) // 2 - bounds[0], y + pad - bounds[1]),
                             cue, fill=255, font=font, spacing=4, align="center")
         mask = np.asarray(layer)[y:y + box_height, x:x + box_width]

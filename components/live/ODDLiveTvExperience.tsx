@@ -2,6 +2,7 @@
 
 import {useCallback,useEffect,useState,type ReactNode} from "react";
 import styles from "./ODDLiveChannel.module.css";
+import {ODDLiveVideo} from "./ODDLiveVideo";
 import {analyticsSessionId} from "@/lib/analyticsSession";
 
 type Product = {
@@ -11,16 +12,16 @@ type Product = {
 };
 type Show = {
   show_id:number;state:string;product_index:number;product_count:number;
-  start_at:string;end_at:string;seconds_remaining:number;viewer_count:number;
+  start_at:string;end_at:string;server_now?:string;seconds_remaining:number;viewer_count:number;
   product:Product|null;
 };
 type Props = {
-  children:ReactNode;market:string;compact?:boolean;
+  embedUrl:string;market:string;compact?:boolean;
   onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;
 };
 
 export function ODDLiveTvExperience({
-  children,market,compact=false,onFullscreen,onSizeToggle,
+  embedUrl,market,compact=false,onFullscreen,onSizeToggle,
   onCompactToggle,expanded=false,
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
@@ -75,22 +76,22 @@ export function ODDLiveTvExperience({
     ?new Intl.NumberFormat("en-US",{style:"currency",currency:product.currency}).format(product.price)
     :null;
 
-  const live=show?.state==="live";
+  const compactControl=<button type="button" onClick={onCompactToggle} aria-label={compact?"Restore live player":"Minimize live player"} title={compact?"Restore player":"Mini player"}><LiveIcon name={compact?"restore":"minimize"}/></button>;
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={styles.stage}>
-        {children}
-        <div className={styles.onAir} aria-live="polite">
-          <span className={live?styles.liveBadge:styles.offlineBadge}><span/>{live?"Live":"Standby"}</span>
+        <ODDLiveVideo embedUrl={embedUrl} fallbackControls={compact?compactControl:null}>
+          {!compact?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Return to normal size":"Enlarge live player"} aria-pressed={expanded} title={expanded?"Normal size":"Theater mode"}><LiveIcon name="size"/></button>:null}
+          <button type="button" onClick={onFullscreen} aria-label="Toggle full screen" title="Full screen"><LiveIcon name="fullscreen"/></button>
+          {compactControl}
+        </ODDLiveVideo>
+        <div className={styles.onAir}>
+          <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
+            <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":"Standby"}
+          </span>
+          {show?.state==="live"?<LiveElapsed key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
         </div>
         {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
-        <div className={styles.toolbar}>
-          <div className={styles.controls}>
-            {!compact?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Return to normal size":"Enlarge live player"} aria-pressed={expanded} title={expanded?"Normal size":"Theater mode"}><LiveIcon name="size"/></button>:null}
-            <button type="button" onClick={onFullscreen} aria-label="Watch full screen" title="Full screen"><LiveIcon name="fullscreen"/></button>
-            <button type="button" onClick={onCompactToggle} aria-label={compact?"Restore live player":"Minimize live player"} title={compact?"Restore player":"Mini player"}><LiveIcon name={compact?"restore":"minimize"}/></button>
-          </div>
-        </div>
       </div>
       {!compact?<aside className={styles.sidebar} aria-label="Featured product">
         <section className={styles.productSection} aria-label="Currently featured product">
@@ -111,6 +112,32 @@ export function ODDLiveTvExperience({
       </aside>:null}
     </div>
   );
+}
+
+function LiveElapsed({start,end,serverNow}:{start:string;end:string;serverNow?:string}) {
+  const startMs=Date.parse(start);
+  const endMs=Date.parse(end);
+  const initialServerMs=Date.parse(serverNow??"");
+  const [seconds,setSeconds]=useState(()=>Number.isFinite(initialServerMs)&&Number.isFinite(startMs)&&Number.isFinite(endMs)
+    ? Math.floor(Math.max(0,Math.min(endMs,initialServerMs)-startMs)/1000)
+    : 0);
+
+  useEffect(()=>{
+    if(!Number.isFinite(startMs)||!Number.isFinite(endMs))return;
+    const serverMs=Number.isFinite(initialServerMs)?initialServerMs:Date.now();
+    const anchor=performance.now();
+    const update=()=>{
+      const elapsed=Math.floor(Math.max(0,Math.min(endMs,serverMs+performance.now()-anchor)-startMs)/1000);
+      setSeconds(previous=>Math.max(previous,elapsed));
+    };
+    update();
+    const interval=window.setInterval(update,250);
+    return()=>window.clearInterval(interval);
+  },[startMs,endMs,initialServerMs]);
+
+  if(!Number.isFinite(startMs)||!Number.isFinite(endMs))return null;
+  const time=[Math.floor(seconds/60),seconds%60].map(unit=>String(unit).padStart(2,"0")).join(":");
+  return <time className={styles.liveClock} dateTime={"PT"+seconds+"S"} aria-label={"Elapsed broadcast time "+time}>{time}</time>;
 }
 
 function LiveIcon({name}:{name:string}) {

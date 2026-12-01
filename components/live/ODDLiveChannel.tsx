@@ -1,7 +1,6 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
-import {ODDLiveVideo} from "./ODDLiveVideo";
 import {ODDLiveTvExperience} from "./ODDLiveTvExperience";
 import styles from "./ODDLiveChannel.module.css";
 
@@ -59,14 +58,13 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
         </header>:null}
         <ODDLiveTvExperience
           market={market}
+          embedUrl={playerUrl}
           compact={compact&&!fullscreen}
           onFullscreen={()=>void toggleFullscreen()}
           onSizeToggle={()=>setExpanded(value=>!value)}
           onCompactToggle={toggleCompact}
           expanded={expanded}
-        >
-          <ODDLiveVideo embedUrl={playerUrl} />
-        </ODDLiveTvExperience>
+        />
       </div>
     </section>
   );
