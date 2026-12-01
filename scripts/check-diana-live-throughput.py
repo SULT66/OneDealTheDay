@@ -1,0 +1,188 @@
+"""Measure Diana's raw MuseTalk frame stream without rendering a video file."""
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import wave
+
+ROOT = Path.home() / "odd-ai-humans"
+MUSE = ROOT / "MuseTalk"
+HOST = ROOT / "output" / "odd-live-host"
+HEADER = struct.Struct("!III")
+
+RAW_ENCODER = '''
+def encode_speech_clip(avatar, audio_path, output_path, fps):
+    import os
+    import socket
+    import struct
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wire:
+        wire.connect(os.environ["ODD_PRIVATE_FRAME_PROBE"])
+
+        def send_frame(frame, _audio):
+            height, width, channels = frame.shape
+            if channels != 3 or str(frame.dtype) != "uint8":
+                raise ValueError("Expected BGR24 frames.")
+            wire.sendall(struct.pack("!III", width, height, channels))
+            wire.sendall(frame.tobytes())
+
+        avatar.inference_stream(audio_path, fps, send_frame)
+        wire.sendall(struct.pack("!III", 0, 0, 0))
+'''
+
+
+def replace_encoder(source):
+    original = [node for node in ast.parse(source).body
+                if isinstance(node, ast.FunctionDef) and node.name == "encode_speech_clip"]
+    if len(original) != 1 or "avatar.inference_stream" not in ast.get_source_segment(source, original[0]):
+        raise ValueError("Diana's direct MuseTalk renderer was not found.")
+    [encoder] = original
+    lines = source.splitlines(keepends=True)
+    updated = "".join(lines[:encoder.lineno - 1]) + RAW_ENCODER + "".join(lines[encoder.end_lineno:])
+    compile(updated, "private-raw-renderer", "exec")
+    return updated
+
+
+def wav_duration(path):
+    with wave.open(str(path), "rb") as audio:
+        return audio.getnframes() / audio.getframerate()
+
+
+def select_audio():
+    paths = list(HOST.glob("script-*/part-*/synced.wav")) + list(HOST.glob("turn-*/part-*/speech.wav"))
+    for path in sorted(paths, key=lambda item: item.stat().st_mtime, reverse=True):
+        try:
+            if 4 <= wav_duration(path) <= 18:
+                return path
+        except (OSError, EOFError, wave.Error):
+            continue
+    raise ValueError("No recent speech WAV of 4–18 seconds was found. Use --audio with a recorded WAV.")
+
+
+def read_exact(stream, size):
+    block = stream.read(size)
+    if len(block) != size:
+        raise EOFError("MuseTalk stopped sending frames.")
+    return block
+
+
+def frame_metrics(stream, fps, started, duration):
+    arrivals = []
+    while True:
+        width, height, channels = HEADER.unpack(read_exact(stream, HEADER.size))
+        if (width, height, channels) == (0, 0, 0):
+            break
+        if not 0 < width <= 4096 or not 0 < height <= 4096 or channels != 3:
+            raise ValueError("MuseTalk sent invalid frame geometry.")
+        read_exact(stream, width * height * channels)
+        arrivals.append(time.monotonic() - started)
+    if not arrivals:
+        raise ValueError("MuseTalk did not produce frames.")
+    minimum_frames = int(duration * fps) - 1
+    if len(arrivals) < minimum_frames:
+        raise ValueError(f"MuseTalk sent {len(arrivals)} frames, expected at least {minimum_frames}.")
+    return {
+        "frames": len(arrivals),
+        "first_frame_s": round(arrivals[0], 2),
+        "total_s": round(arrivals[-1], 2),
+        "throughput_fps": round(len(arrivals) / max(0.001, arrivals[-1] - arrivals[0]), 2),
+        "minimum_start_buffer_s": round(max(at - index / fps for index, at in enumerate(arrivals)), 2),
+        "audio_s": round(duration, 2),
+    }
+
+
+def probe(listener, queue_path, process, audio, fps, label, log_path):
+    target = queue_path / "inbox" / f"raw-probe-{label}.json"
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"job_id": target.stem, "audio_path": str(audio)}))
+    started = time.monotonic()
+    temporary.replace(target)
+    while time.monotonic() - started < 180:
+        try:
+            connection, _ = listener.accept()
+            break
+        except TimeoutError:
+            result = queue_path / "out" / target.name
+            if process.poll() is not None or result.is_file():
+                raise RuntimeError(f"MuseTalk could not start the raw probe. See {log_path}.")
+    else:
+        raise TimeoutError(f"MuseTalk did not connect. See {log_path}.")
+    with connection:
+        connection.settimeout(20)
+        with connection.makefile("rb") as stream:
+            metrics = frame_metrics(stream, fps, started, wav_duration(audio))
+    print(f"RAW_LIVE_{label.upper()} fps={fps} " + " ".join(f"{key}={value}" for key, value in metrics.items()), flush=True)
+
+
+def main():
+    import yaml
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audio", type=Path)
+    parser.add_argument("--fps", type=int, choices=(8, 10, 12, 15, 25), default=10)
+    options = parser.parse_args()
+    audio = options.audio.expanduser().resolve(strict=True) if options.audio else select_audio()
+    if not 4 <= wav_duration(audio) <= 18:
+        parser.error("Choose a speech WAV between 4 and 18 seconds.")
+    busy = subprocess.run(["pgrep", "-f", r"[o]dd_live_stream(\.py)?([[:space:]]|$).*--daemon"],
+                          stdout=subprocess.DEVNULL, check=False)
+    if busy.returncode != 1:
+        raise SystemExit("The live renderer is running. Wait until the stream is stopped before running the private GPU probe.")
+
+    config = HOST / "renderer" / "realtime.yaml"
+    renderer = MUSE / "scripts" / "odd_live_stream.py"
+    log_path = HOST / "renderer" / f"raw-live-probe-{os.getpid()}.log"
+    saved_config = yaml.safe_load(config.read_text())
+    if not isinstance(saved_config, dict) or len(saved_config) != 1:
+        raise ValueError("Expected one avatar in Diana's renderer configuration.")
+    avatar, settings = next(iter(saved_config.items()))
+    avatar_cache = MUSE / "results" / "v15" / "avatars" / avatar
+    if not all((avatar_cache / filename).is_file()
+               for filename in ("avator_info.json", "latents.pt", "coords.pkl", "mask_coords.pkl")):
+        raise ValueError("Diana's warmed avatar cache is missing files.")
+    with TemporaryDirectory(prefix="odd-live-probe-") as root:
+        work = Path(root)
+        private_config = work / "realtime.yaml"
+        private_config.write_text(yaml.safe_dump({avatar: dict(settings, preparation=False, audio_clips={})}))
+        raw_renderer = work / "raw_renderer.py"
+        raw_renderer.write_text(replace_encoder(renderer.read_text()))
+        queue_path = work / "queue"
+        (queue_path / "inbox").mkdir(parents=True)
+        (queue_path / "out").mkdir()
+        socket_path = work / "frames.sock"
+        python_path = str(MUSE) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+        env = dict(os.environ, PYTHONPATH=python_path, ODD_PRIVATE_FRAME_PROBE=str(socket_path),
+                   TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
+        command = [sys.executable, "-u", str(raw_renderer), "--inference_config", str(private_config),
+                   "--unet_model_path", "models/musetalkV15/unet.pth", "--unet_config", "models/musetalkV15/musetalk.json",
+                   "--version", "v15", "--fps", str(options.fps), "--batch_size", "8",
+                   "--daemon", "--daemon-queue", str(queue_path)]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, log_path.open("w") as log:
+            listener.bind(str(socket_path))
+            listener.listen(1)
+            listener.settimeout(0.25)
+            process = subprocess.Popen(command, cwd=MUSE, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, start_new_session=True)
+            try:
+                for label in ("cold", "warm"):
+                    probe(listener, queue_path, process, audio, options.fps, label, log_path)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+
+
+if __name__ == "__main__":
+    main()
