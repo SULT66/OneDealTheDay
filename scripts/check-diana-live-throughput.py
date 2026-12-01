@@ -2,6 +2,7 @@
 import argparse
 import ast
 from collections import deque
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -207,7 +208,7 @@ def read_exact(stream, size):
     return block
 
 
-def frame_metrics(stream, fps, started, duration, on_first_frame):
+def frame_metrics(stream, fps, started, duration, on_first_frame, on_frame=None):
     arrivals = []
     while True:
         width, height, channels = HEADER.unpack(read_exact(stream, HEADER.size))
@@ -215,10 +216,12 @@ def frame_metrics(stream, fps, started, duration, on_first_frame):
             break
         if not 0 < width <= 4096 or not 0 < height <= 4096 or channels != 3:
             raise ValueError("MuseTalk sent invalid frame geometry.")
-        read_exact(stream, width * height * channels)
+        pixels = read_exact(stream, width * height * channels)
         arrivals.append(time.monotonic() - started)
         if len(arrivals) == 1:
             on_first_frame(arrivals[0])
+        if on_frame is not None:
+            on_frame(width, height, pixels)
     if not arrivals:
         raise ValueError("MuseTalk did not produce frames.")
     minimum_frames = int(duration * fps) - 1
@@ -234,7 +237,7 @@ def frame_metrics(stream, fps, started, duration, on_first_frame):
     }
 
 
-def probe(listener, queue_path, process, audio, fps, label, *, cold_timeout=180):
+def probe(listener, queue_path, process, audio, fps, label, *, cold_timeout=180, on_frame=None):
     target = queue_path / "inbox" / f"raw-probe-{label}.json"
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps({"job_id": target.stem, "audio_path": str(audio)}))
@@ -262,7 +265,7 @@ def probe(listener, queue_path, process, audio, fps, label, *, cold_timeout=180)
 
         with connection.makefile("rb") as stream:
             try:
-                metrics = frame_metrics(stream, fps, started, wav_duration(audio), first_frame)
+                metrics = frame_metrics(stream, fps, started, wav_duration(audio), first_frame, on_frame)
             except TimeoutError as error:
                 raise TimeoutError(f"{label}: MuseTalk stopped responding while reading frames.") from error
     print(f"RAW_LIVE_{label.upper()} fps={fps} " + " ".join(f"{key}={value}" for key, value in metrics.items()), flush=True)
@@ -292,6 +295,69 @@ def probe_sequence(listener, queue_path, process, audio, fps, max_buffer=None):
               f"max_buffer_s={max_buffer:g} render_to_audio={wall_seconds / audio_elapsed:.3f}", flush=True)
 
 
+def write_preview_audio(samples, destination, fps):
+    expected = []
+    frame_samples = 48000 // fps
+    with wave.open(str(destination), "wb") as output:
+        output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        for sample in samples:
+            with wave.open(str(sample), "rb") as source:
+                if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, 48000):
+                    raise ValueError("Preview requires mono 48 kHz PCM16 speech.")
+                count = source.getnframes()
+                frames = (count + frame_samples - 1) // frame_samples
+                pcm = source.readframes(count)
+                if len(pcm) != count * 2:
+                    raise ValueError("Preview speech is truncated.")
+                output.writeframes(pcm.ljust(frames * frame_samples * 2, b"\0"))
+                expected.append(frames)
+    return expected
+
+
+@contextmanager
+def browser_preview(audio, fps, port):
+    encoder = None
+    geometry = None
+
+    def send(width, height, pixels):
+        nonlocal encoder, geometry
+        if encoder is None:
+            geometry = (width, height)
+            url = f"http://127.0.0.1:{port}/chloe.webm"
+            encoder = subprocess.Popen([
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
+                "-readrate", "1", "-f", "rawvideo", "-pixel_format", "bgr24",
+                "-video_size", f"{width}x{height}", "-framerate", str(fps), "-i", "pipe:0",
+                "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-threads", "4",
+                "-pix_fmt", "yuv420p", "-g", str(fps), "-lag-in-frames", "0", "-b:v", "4M",
+                "-c:a", "libopus", "-f", "webm", "-live", "1", "-flush_packets", "1",
+                "-content_type", "video/webm", "-listen", "1", url,
+            ], stdin=subprocess.PIPE)
+            print(f"RAW_LIVE_PREVIEW open={url}", flush=True)
+        if (width, height) != geometry:
+            raise ValueError("Preview frame dimensions changed.")
+        encoder.stdin.write(pixels)
+
+    try:
+        yield send
+        if encoder is None:
+            raise RuntimeError("Preview encoder received no frames.")
+        encoder.stdin.close()
+        if encoder.wait(timeout=20) != 0:
+            raise RuntimeError("Preview encoder failed.")
+        print("RAW_LIVE_PREVIEW_DONE", flush=True)
+    finally:
+        if encoder is not None and encoder.poll() is None:
+            encoder.kill()
+            encoder.wait()
+        if encoder is not None and not encoder.stdin.closed:
+            try:
+                encoder.stdin.close()
+            except BrokenPipeError:
+                pass
+
+
 def main():
     import yaml
 
@@ -314,12 +380,17 @@ def main():
                         help="Compile UNet and the VAE decoder with an installed Torch-TensorRT backend.")
     parser.add_argument("--overlap", action="store_true",
                         help="Decode the next GPU batch while blending and sending the current one.")
+    parser.add_argument("--preview-port", type=int,
+                        help="Play the sequence as live WebM on localhost without saving a video.")
     options = parser.parse_args()
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
         parser.error("--fixed-seconds needs --sequence, accepts 4–18, and cannot be used with --audio.")
     if options.max_buffer is not None and (not options.sequence or not 0 < options.max_buffer <= 15):
         parser.error("--max-buffer needs --sequence and a value greater than zero and at most 15.")
+    if options.preview_port is not None and (
+            not options.sequence or not 1024 <= options.preview_port <= 65535 or options.max_buffer is not None):
+        parser.error("--preview-port requires --sequence, a port from 1024 to 65535, and no --max-buffer.")
     if options.tensorrt:
         if not options.pad_final_batch:
             parser.error("--tensorrt requires --pad-final-batch to keep the engine inputs the same shape.")
@@ -385,7 +456,24 @@ def main():
                 probe(listener, queue_path, process, audio, options.fps, "cold",
                       cold_timeout=900 if options.tensorrt else 180)
                 probe(listener, queue_path, process, audio, options.fps, "warm")
-                if samples:
+                if options.preview_port is not None:
+                    preview_audio = work / "preview.wav"
+                    counts = write_preview_audio(samples, preview_audio, options.fps)
+                    with browser_preview(preview_audio, options.fps, options.preview_port) as send:
+                        for index, (sample, count) in enumerate(zip(samples, counts), start=1):
+                            sent = 0
+
+                            def send_aligned(width, height, pixels):
+                                nonlocal sent
+                                if sent < count:
+                                    send(width, height, pixels)
+                                    sent += 1
+
+                            probe(listener, queue_path, process, sample, options.fps,
+                                  f"preview_{index}", on_frame=send_aligned)
+                            if sent != count:
+                                raise ValueError(f"Preview phrase {index} has {sent} frames, expected {count}.")
+                elif samples:
                     probe_sequence(listener, queue_path, process, samples, options.fps, options.max_buffer)
             except (ValueError, OSError, EOFError, RuntimeError) as error:
                 print(f"RAW_LIVE_FAILED {error} log={log_path}", file=sys.stderr)
