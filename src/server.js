@@ -4456,7 +4456,10 @@ app.post("/api/odd-tv/worker/ack",oddWorkerAuth,(req,res)=>{
   const lease=oddTvLeases.check(key,token);
   if(!lease)return res.status(409).json({error:"Expired or invalid lease."});
   if(req.body?.aired!==true){
-    if(req.body?.script_preparation_failed===true&&lease.metadata?.opening===true){
+    if(req.body?.stream_delivery_failed===true&&lease.metadata?.opening===true){
+      db.prepare("UPDATE odd_tv_shows SET script_error='render_failed',script_measured_ms=NULL,qna_start_at=NULL WHERE id=? AND status='live' AND script_text IS NOT NULL")
+        .run(id);
+    }else if(req.body?.script_preparation_failed===true&&lease.metadata?.opening===true){
       const reason=req.body?.script_error==="script_length"?"script_length":"render_failed";
       const duration=req.body?.script_measured_ms;
       const measuredMs=reason==="script_length"&&Number.isSafeInteger(duration)&&duration>0&&duration<=3600000?duration:null;

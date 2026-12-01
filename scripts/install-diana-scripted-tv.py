@@ -299,7 +299,11 @@ def render_presentation(worker, response, manifest, fingerprint):
 
 
 def prepare_presentation(worker, base, key, response):
-    """Render every clip before releasing the scheduled opening to the public."""
+    """Prepare the scheduled opening using the locally installed playback mode."""
+    if (response.get("adaptive_slots") == [] and response.get("presentation_target_ms")
+            and Path(__file__).with_name("odd_live_realtime.enabled").is_file()):
+        from odd_live_realtime import prepare_realtime
+        return prepare_realtime(worker, base, key, response)
     output = worker["OUTPUT"]
     post = worker["post_json"]
     lease = {name: response[name] for name in ("drop_key", "lease_token")}
@@ -496,15 +500,14 @@ def active_scripted_show(show_id, environ):
     return state.get("desired_state") == "running" and state.get("show_id") == show_id
 
 
-def draw_scripted_captions(frames, text):
-    """Attach the caption to its spoken clip in the outgoing video."""
+def scripted_caption_overlays(width, height, text):
+    """Yield caption boundaries and reusable pixel overlays."""
     from PIL import Image, ImageDraw, ImageFont
     import numpy as np
 
     lines = textwrap.wrap(" ".join(text.split()), width=40)
-    if not frames or not lines:
+    if not lines:
         return
-    height, width = frames[0].shape[:2]
     size = max(12, round(min(width * 0.024, height * 0.045)))
     try:
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
@@ -513,12 +516,10 @@ def draw_scripted_captions(frames, text):
     cues = ["\n".join(lines[index:index + 2]) for index in range(0, len(lines), 2)]
     weight = sum(map(len, cues))
     cumulative = 0
-    first = 0
     pad = size // 3
     dimmed = (np.arange(256) * 0.22).astype(np.uint8)
     for cue in cues:
         cumulative += len(cue)
-        end = round(cumulative * len(frames) / weight)
         layer = Image.new("L", (width, height))
         draw = ImageDraw.Draw(layer)
         bounds = draw.multiline_textbbox((0, 0), cue, font=font, spacing=4)
@@ -531,9 +532,23 @@ def draw_scripted_captions(frames, text):
         draw.multiline_text(((width - cue_width) // 2 - bounds[0], y + pad - bounds[1]),
                             cue, fill=255, font=font, spacing=4, align="center")
         mask = np.asarray(layer)[y:y + box_height, x:x + box_width]
+        def apply(frame, top=y, left=x, text_mask=mask):
+            mask_height, mask_width = text_mask.shape
+            area = frame[top:top + mask_height, left:left + mask_width]
+            np.maximum(dimmed[area], text_mask[:, :, None], out=area)
+
+        yield cumulative / weight, apply
+
+
+def draw_scripted_captions(frames, text):
+    if not frames:
+        return
+    height, width = frames[0].shape[:2]
+    first = 0
+    for fraction, apply in scripted_caption_overlays(width, height, text):
+        end = round(fraction * len(frames))
         for frame in frames[first:end]:
-            area = frame[y:y + box_height, x:x + box_width]
-            np.maximum(dimmed[area], mask[:, :, None], out=area)
+            apply(frame)
         first = end
 
 
@@ -572,7 +587,69 @@ def patch_rendered_speech(player):
     return player.replace(call, "            frames,audio=decode_clip(video,width,height,info.get('speech_wav') if info.get('scripted_show') else None)", 1)
 
 
+def patch_realtime_player(player):
+    if "from odd_live_realtime import LiveFrames" in player:
+        return player
+
+    def replace(anchor, updated):
+        nonlocal player
+        if player.count(anchor) != 1:
+            raise SystemExit(f"Unexpected Diana playback anchor {anchor.strip()!r}. No files changed.")
+        player = player.replace(anchor, updated, 1)
+
+    replace('            video=Path(info["video"]).resolve(strict=True)\n', '''            if info.get("raw_socket"):
+                if time.time()>float(info["lease_expires_at"]):
+                    path.rename(path.with_suffix(".expired"))
+                    continue
+                socket_path=Path(info["raw_socket"]).resolve(strict=True)
+                if (OUTPUT.resolve(strict=True) not in socket_path.parents or not socket_path.is_socket()
+                        or not info.get("scripted_show")):
+                    raise ValueError("UNTRUSTED_RAW_SOCKET")
+                playing=path.with_name(path.name.replace(".ready.json",".playing.json"))
+                path.rename(playing)
+                return playing,info,socket_path
+            video=Path(info["video"]).resolve(strict=True)
+''')
+    anchor = "            frames,audio=decode_clip(video,width,height,info.get('speech_wav') if info.get('scripted_show') else None)"
+    replace(anchor, '''            if info.get("raw_socket"):
+                from odd_live_realtime import LiveFrames
+                frames=LiveFrames(video,int(info["frame_count"]),landscape_frame,width,height)
+                decoded_jobs.put((name,info,frames,None))
+                return
+''' + anchor)
+    start = '                index=min(frame_count,len(frames)-1)\n'
+    stop = '                total=max(len(frames),math.ceil(len(audio)/AUDIO_BYTES_PER_FRAME))\n'
+    if player.count(start) != 1 or player.count(stop) != 1:
+        raise SystemExit("Unexpected Diana playback loop. No files changed.")
+    left = player.index(start)
+    right = player.index(stop, left) + len(stop)
+    original = player[left:right]
+    player = player[:left] + '''                if info.get("raw_socket"):
+                    try:
+                        frame,segment=frames.take()
+                    except (queue.Empty, RuntimeError) as error:
+                        frames.close()
+                        path.rename(path.with_name(path.name.replace(".playing.json",".failed.json")))
+                        print("REALTIME_PLAYBACK_FAILED",type(error).__name__,flush=True)
+                        current=None
+                        speech_started=False
+                        frame,segment=first,b"\\0"*AUDIO_BYTES_PER_FRAME
+                    frame_count+=1
+                    total=int(info["frame_count"])
+                else:
+''' + textwrap.indent(original, "    ") + player[right:]
+    replace("            if can_play and frame_count>=total:",
+            "            if can_play and current is not None and frame_count>=total:")
+    return player
+
+
 def install():
+    import argparse
+
+    options = argparse.ArgumentParser(description=__doc__)
+    options.add_argument("--enable-realtime", action="store_true",
+                         help="Install live frame playback using the two sibling runtime sources.")
+    enable_realtime = options.parse_args().enable_realtime
     home = Path.home() / "odd-ai-humans"
     root = home / "gpu-worker"
     path = root / "odd_live_host_worker.py"
@@ -666,6 +743,17 @@ def install():
     if 'payload["prepare_only_version"]' not in source:
         source = source.replace(poll_marker, poll_marker + '\n        payload["prepare_only_version"] = 1', 1)
     changes = [(module, Path(__file__).read_text()), (renderer, render_source), (program, play_source), (path, source)]
+    if enable_realtime:
+        runtime_dir = Path(__file__).resolve().parent
+        for filename, destination in (
+                ("diana-realtime-tv.py", "odd_live_realtime.py"),
+                ("check-diana-live-throughput.py", "odd_live_raw_renderer.py")):
+            changes.insert(0, (root / destination, (runtime_dir / filename).read_text()))
+        changes = [(target, patch_realtime_player(code) if target == program else code)
+                   for target, code in changes]
+        python = home / ".venv-tensorrt-test/bin/python"
+        if not python.is_file():
+            raise SystemExit("Diana's TensorRT test environment is missing. No files changed.")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     for target, code in changes:
         compile(code, str(target), "exec")
@@ -681,7 +769,11 @@ def install():
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-    print("DIANA_SCRIPTED_TV_READY")
+    if enable_realtime:
+        (root / "odd_live_realtime.enabled").touch(mode=0o600)
+        print("DIANA_REALTIME_TV_READY")
+    else:
+        print("DIANA_SCRIPTED_TV_READY")
 
 
 if __name__ == "__main__":
