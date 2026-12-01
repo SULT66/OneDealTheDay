@@ -2,6 +2,7 @@
 import argparse
 import ast
 from collections import deque
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -29,10 +30,19 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
         wire.connect(os.environ["ODD_PRIVATE_FRAME_PROBE"])
         if not getattr(avatar, "_raw_probe_gpu_configured", False):
             channels_last = os.environ.get("ODD_PRIVATE_CHANNELS_LAST") == "1"
+            tensorrt = os.environ.get("ODD_PRIVATE_TENSORRT") == "1"
             if channels_last:
                 unet.model.to(memory_format=torch.channels_last)
                 vae.vae.to(memory_format=torch.channels_last)
-            print(f"RAW_GPU_CONFIG channels_last={channels_last} "
+            avatar._raw_probe_unet = unet.model
+            if tensorrt:
+                import torch_tensorrt
+
+                avatar._raw_probe_unet = torch.compile(unet.model, backend="torch_tensorrt", dynamic=False)
+                vae.vae.decoder = torch.compile(vae.vae.decoder, backend="torch_tensorrt", dynamic=False)
+                print(f"RAW_TENSORRT_BUILD torch={torch.__version__} "
+                      f"torch_tensorrt={torch_tensorrt.__version__}", flush=True)
+            print(f"RAW_GPU_CONFIG channels_last={channels_last} tensorrt={tensorrt} "
                   f"unet_dtype={unet.model.dtype} vae_dtype={vae.vae.dtype} "
                   f"cudnn={torch.backends.cudnn.version()} "
                   f"cudnn_benchmark={torch.backends.cudnn.benchmark}", flush=True)
@@ -50,7 +60,7 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
 '''
 
 
-def instrument_gpu_batches(source, pad_final_batch, channels_last=False):
+def instrument_gpu_batches(source, pad_final_batch, channels_last=False, tensorrt=False):
     stream_methods = [node for node in ast.walk(ast.parse(source))
                       if isinstance(node, ast.FunctionDef) and node.name == "inference_stream"]
     if len(stream_methods) != 1:
@@ -86,6 +96,11 @@ def instrument_gpu_batches(source, pad_final_batch, channels_last=False):
                       f"vae_s={vae_batch_seconds:.3f}", flush=True)
 """
     replacement = original.replace(start, before + start, 1).replace(end, end + after, 1)
+    if tensorrt:
+        unet_call = "pred_latents = unet.model("
+        if replacement.count(unet_call) != 1:
+            raise ValueError("MuseTalk UNet call changed.")
+        replacement = replacement.replace(unet_call, "pred_latents = self._raw_probe_unet(", 1)
     if channels_last:
         for variable in ("latent_batch", "pred_latents"):
             conversions = [node for node in batch.body if isinstance(node, ast.Assign)
@@ -103,7 +118,7 @@ def instrument_gpu_batches(source, pad_final_batch, channels_last=False):
     return "".join(lines[:batch.lineno - 1]) + indent + replacement + "\n" + "".join(lines[batch.end_lineno:])
 
 
-def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, channels_last=False):
+def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, channels_last=False, tensorrt=False):
     original = [node for node in ast.parse(source).body
                 if isinstance(node, ast.FunctionDef) and node.name == "encode_speech_clip"]
     if len(original) != 1 or "avatar.inference_stream" not in ast.get_source_segment(source, original[0]):
@@ -111,8 +126,8 @@ def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, chann
     [encoder] = original
     lines = source.splitlines(keepends=True)
     updated = "".join(lines[:encoder.lineno - 1]) + RAW_ENCODER + "".join(lines[encoder.end_lineno:])
-    if pad_final_batch or trace_batches or channels_last:
-        updated = instrument_gpu_batches(updated, pad_final_batch, channels_last)
+    if pad_final_batch or trace_batches or channels_last or tensorrt:
+        updated = instrument_gpu_batches(updated, pad_final_batch, channels_last, tensorrt)
     compile(updated, "private-raw-renderer", "exec")
     return updated
 
@@ -183,7 +198,7 @@ def frame_metrics(stream, fps, started, duration, on_first_frame):
     }
 
 
-def probe(listener, queue_path, process, audio, fps, label):
+def probe(listener, queue_path, process, audio, fps, label, *, cold_timeout=180):
     target = queue_path / "inbox" / f"raw-probe-{label}.json"
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps({"job_id": target.stem, "audio_path": str(audio)}))
@@ -201,7 +216,7 @@ def probe(listener, queue_path, process, audio, fps, label):
     else:
         raise TimeoutError(f"{label}: MuseTalk did not connect within 180s.")
     with connection:
-        first_frame_timeout = 180 if label == "cold" else 45
+        first_frame_timeout = cold_timeout if label == "cold" else 45
         connection.settimeout(first_frame_timeout)
         print(f"RAW_LIVE_WAIT phase={label} stage=first_frame timeout_s={first_frame_timeout}", flush=True)
 
@@ -259,12 +274,22 @@ def main():
                         help="Log GPU timings for slow batches without padding the tail.")
     parser.add_argument("--channels-last", action="store_true",
                         help="Test a different GPU memory layout with the same models and numerical precision.")
+    parser.add_argument("--tensorrt", action="store_true",
+                        help="Compile UNet and the VAE decoder with an installed Torch-TensorRT backend.")
     options = parser.parse_args()
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
         parser.error("--fixed-seconds needs --sequence, accepts 4–18, and cannot be used with --audio.")
     if options.max_buffer is not None and (not options.sequence or not 0 < options.max_buffer <= 15):
         parser.error("--max-buffer needs --sequence and a value greater than zero and at most 15.")
+    if options.tensorrt:
+        if not options.pad_final_batch:
+            parser.error("--tensorrt requires --pad-final-batch to keep the engine inputs the same shape.")
+        if importlib.util.find_spec("torch_tensorrt") is None:
+            import torch
+            print(f"RAW_TENSORRT_UNAVAILABLE python={sys.version.split()[0]} "
+                  f"torch={torch.__version__} cuda={torch.version.cuda}", flush=True)
+            raise SystemExit("Torch-TensorRT is missing from this environment.")
     samples = select_audio(options.sequence, options.fixed_seconds or 18) if options.sequence else []
     audio = options.audio.expanduser().resolve(strict=True) if options.audio else (samples or select_audio())[0]
     if not 4 <= wav_duration(audio) <= 18:
@@ -297,7 +322,7 @@ def main():
         raw_renderer = work / "raw_renderer.py"
         raw_renderer.write_text(replace_encoder(renderer.read_text(), pad_final_batch=options.pad_final_batch,
                                                 trace_batches=options.trace_batches,
-                                                channels_last=options.channels_last))
+                                                channels_last=options.channels_last, tensorrt=options.tensorrt))
         queue_path = work / "queue"
         (queue_path / "inbox").mkdir(parents=True)
         (queue_path / "out").mkdir()
@@ -305,6 +330,7 @@ def main():
         python_path = str(MUSE) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
         env = dict(os.environ, PYTHONPATH=python_path, ODD_PRIVATE_FRAME_PROBE=str(socket_path),
                    ODD_PRIVATE_CHANNELS_LAST=str(int(options.channels_last)),
+                   ODD_PRIVATE_TENSORRT=str(int(options.tensorrt)),
                    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
         command = [sys.executable, "-u", str(raw_renderer), "--inference_config", str(private_config),
                    "--unet_model_path", "models/musetalkV15/unet.pth", "--unet_config", "models/musetalkV15/musetalk.json",
@@ -317,8 +343,9 @@ def main():
             process = subprocess.Popen(command, cwd=MUSE, env=env, stdout=log, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, start_new_session=True)
             try:
-                for label in ("cold", "warm"):
-                    probe(listener, queue_path, process, audio, options.fps, label)
+                probe(listener, queue_path, process, audio, options.fps, "cold",
+                      cold_timeout=900 if options.tensorrt else 180)
+                probe(listener, queue_path, process, audio, options.fps, "warm")
                 if samples:
                     probe_sequence(listener, queue_path, process, samples, options.fps, options.max_buffer)
             except (ValueError, OSError, EOFError, RuntimeError) as error:
