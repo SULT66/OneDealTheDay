@@ -4177,7 +4177,7 @@ app.post("/api/admin/odd-tv/script",admin,async(req,res)=>{
     const client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
     const answer=await client.responses.create({
       model:process.env.ODD_LIVE_AI_MODEL||"gpt-4.1-mini",
-      instructions:`Write a spoken English sales presentation for Chloe, the OneDailyDrop live shopping host. Aim for ${words} words to fill ${presentationMinutes} minutes. Sound like a confident salesperson who helps the viewer decide whether to buy.
+      instructions:`Write a spoken English sales presentation for the OneDailyDrop live shopping host. Aim for ${words} words to fill ${presentationMinutes} minutes. Sound like a confident salesperson who helps the viewer decide whether to buy.
 
 Open with a specific situation the likely buyer recognizes. Name the product in the opening and explain what it helps that buyer do. Build the pitch around up to three benefits supported by the listing. For each, connect a concrete feature to a realistic use and explain why it matters. Walk through one use case so the buyer can picture using the product. Address one likely purchase hesitation with a listing fact or a practical check, and say who would get the most value from the product. Finish with one clear call to action to tap Shop this find and view the offer on the store’s site.
 
