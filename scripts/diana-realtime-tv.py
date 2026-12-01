@@ -1,0 +1,323 @@
+"""Feed synchronized MuseTalk frames to Diana's existing RTSP publisher."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+import threading
+import textwrap
+import time
+import wave
+
+FPS = 25
+FRAME_SAMPLES = 48000 // FPS
+PCM_BYTES = FRAME_SAMPLES * 2
+TIMER_SECONDS = 4
+START_BUFFER = 30
+
+
+@contextmanager
+def renderer(helper, work, python):
+    import yaml
+
+    config = helper.HOST / "renderer" / "realtime.yaml"
+    installed = helper.MUSE / "scripts" / "odd_live_stream.py"
+    saved_config = yaml.safe_load(config.read_text())
+    if not isinstance(saved_config, dict) or len(saved_config) != 1:
+        raise ValueError("REALTIME_AVATAR_CONFIGURATION")
+    avatar, settings = next(iter(saved_config.items()))
+    private_config = work / "realtime.yaml"
+    private_config.write_text(yaml.safe_dump({avatar: dict(settings, preparation=False, audio_clips={})}))
+    raw_renderer = work / "raw_renderer.py"
+    raw_renderer.write_text(helper.replace_encoder(
+        installed.read_text(), pad_final_batch=True, channels_last=True, tensorrt=True, overlap=True,
+    ))
+    jobs = work / "queue"
+    (jobs / "inbox").mkdir(parents=True)
+    (jobs / "out").mkdir()
+    env = dict(os.environ, PYTHONPATH=str(helper.MUSE), TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1",
+               ODD_PRIVATE_FRAME_PROBE=str(work / "frames.sock"), ODD_PRIVATE_CHANNELS_LAST="1",
+               ODD_PRIVATE_TENSORRT="1", ODD_PRIVATE_TENSORRT_VAE_ONLY="1",
+               ODD_PRIVATE_UNET_FP32="0", ODD_PRIVATE_VAE_FP32="0")
+    for secret in ("AZURE_SPEECH_KEY", "ODD_LIVE_WORKER_KEY"):
+        env.pop(secret, None)
+    command = [str(python), "-u", str(raw_renderer), "--inference_config", str(private_config),
+               "--unet_model_path", "models/musetalkV15/unet.pth",
+               "--unet_config", "models/musetalkV15/musetalk.json", "--version", "v15",
+               "--fps", str(FPS), "--batch_size", "8", "--daemon", "--daemon-queue", str(jobs)]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(env["ODD_PRIVATE_FRAME_PROBE"])
+        listener.listen(1)
+        listener.settimeout(0.25)
+        process = subprocess.Popen(command, cwd=helper.MUSE, env=env, stdin=subprocess.DEVNULL)
+        try:
+            yield listener, jobs, process
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def render_phrase(helper, runtime, wav, label, send=None):
+    sent = 0
+    with wave.open(str(wav), "rb") as audio:
+        if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (48000, 1, 2):
+            raise ValueError("REALTIME_AUDIO_FORMAT")
+        expected = math.ceil(audio.getnframes() / FRAME_SAMPLES)
+
+        def push(width, height, pixels):
+            nonlocal sent
+            if sent >= expected:
+                raise ValueError("REALTIME_EXCESS_FRAMES")
+            pcm = audio.readframes(FRAME_SAMPLES).ljust(PCM_BYTES, b"\0")
+            if send is not None:
+                send(width, height, pixels, pcm, sent, expected)
+            sent += 1
+
+        helper.probe(*runtime, wav, FPS, label, cold_timeout=900, on_frame=push)
+        if sent != expected:
+            raise ValueError(f"REALTIME_FRAME_COUNT {label} {sent}/{expected}")
+
+
+def generate_timer(synthesize, scripted, work, seconds):
+    minutes, remaining = divmod(max(5, round(seconds / 5) * 5), 60)
+    parts = []
+    if minutes:
+        parts.append(f"{minutes} minute" + ("" if minutes == 1 else "s"))
+    if remaining:
+        parts.append(f"{remaining} seconds")
+    caption = "We have about " + " and ".join(parts) + " left."
+    wav = work / "timer.wav"
+    scripted.retry_script_request(lambda: synthesize(caption, wav), "REALTIME_TIMER_RETRY", "timer",
+                                  retry_rate_limit=True)
+    with wave.open(str(wav), "rb") as audio:
+        samples = audio.getnframes()
+    fitted = work / "timer-synced.wav"
+    target = TIMER_SECONDS * 48000
+    rate = max(1.0, samples / target)
+    if not 0 < samples <= target * 1.25:
+        raise ValueError("REALTIME_TIMER_LENGTH")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(wav),
+                    "-af", f"atempo={rate:.8f},apad,atrim=end_sample={target}",
+                    "-c:a", "pcm_s16le", str(fitted)], check=True, timeout=30)
+    return fitted, caption
+
+
+def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, start, end, wire):
+    heard_frames = 0
+    halfway = sum(count for _, count in speech) / FRAME_SAMPLES / 2
+    timer = None
+    inserted = False
+
+    def send_phrase(wav, caption, label):
+        from functools import lru_cache
+        import numpy as np
+
+        @lru_cache(maxsize=1)
+        def overlays(width, height):
+            return tuple(scripted.scripted_caption_overlays(width, height, caption))
+
+        # Keep the audio slice paired with the very frame generated from it.
+        def send_pair(width, height, pixels, pcm, offset, total):
+            frame = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 3).copy()
+            for fraction, apply in overlays(width, height):
+                if offset < round(fraction * total):
+                    apply(frame)
+                    break
+            wire.sendall(helper.HEADER.pack(width, height, 3) + pcm)
+            wire.sendall(memoryview(frame).cast("B"))
+
+        render_phrase(helper, runtime, wav, label, send_pair)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        for index, ((wav, count), caption) in enumerate(zip(speech, phrases, strict=True)):
+            if timer is None and heard_frames + count / FRAME_SAMPLES >= halfway:
+                # Estimate the timestamp of this cue on the shared broadcast clock.
+                cue_at = start + (heard_frames + count / FRAME_SAMPLES) / FPS
+                timer = executor.submit(generate_timer, synthesize, scripted, timer_dir, end - cue_at)
+                print("REALTIME_TIMER_REQUEST", flush=True)
+            send_phrase(wav, caption, f"live_{index}")
+            heard_frames += count // FRAME_SAMPLES
+            if timer is not None and not inserted and (timer.done() or index == len(speech) - 1):
+                wav, caption = timer.result()
+                send_phrase(wav, caption, "live_timer")
+                inserted = True
+                print("REALTIME_TIMER_SENT", flush=True)
+    wire.sendall(helper.HEADER.pack(0, 0, 0))
+
+
+def await_release(post, base, key, show_id, scripted, process):
+    """Keep the model warm while the operator is on the Go live screen."""
+    while process.poll() is None:
+        state = scripted.retry_script_request(
+            lambda: post(base, "/api/odd-tv/worker/control", key, {}), "REALTIME_CONTROL_RETRY", show_id)
+        if state.get("desired_state") != "running" or state.get("show_id") != show_id:
+            return None
+        payload = {"scripted_presentation": True, "scripted_render_version": 2,
+                   "adaptive_qna_version": 1, "prepare_only_version": 1, "realtime_presentation_version": 1,
+                   "request_id": os.urandom(12).hex()}
+        released = scripted.retry_script_request(
+            lambda: post(base, "/api/odd-tv/worker/next", key, payload), "REALTIME_RELEASE_RETRY", show_id)
+        if released.get("lease_token"):
+            if (released.get("show_id") == show_id and not released.get("hold_for_release")
+                    and released.get("reuse_prepared_clips")):
+                return released["lease_token"]
+            # A changed show must be processed through the normal worker entry point.
+            post(base, "/api/odd-tv/worker/ack", key, {
+                "drop_key": released["drop_key"], "lease_token": released["lease_token"], "aired": False,
+            })
+            if released.get("show_id") != show_id:
+                return None
+        time.sleep(2)
+    raise RuntimeError("REALTIME_RENDERER_EXITED_WHILE_READY")
+
+
+def prepare_realtime(worker, base, key, response):
+    import odd_live_raw_renderer as helper
+    import odd_live_scripted as scripted
+
+    post = worker["post_json"]
+    output = worker["OUTPUT"]
+    ready = output / "ready"
+    show_id = response["show_id"]
+    target_ms = response["presentation_target_ms"]
+    lease = {name: response[name] for name in ("drop_key", "lease_token")}
+
+    public_timing_set = False
+    pending = ready / f"raw-{show_id}.ready.json"
+    ready.mkdir(parents=True, exist_ok=True, mode=0o700)
+    phrases = scripted.combine_short_sentences(re.split(r"(?<=[.!?])\s+|\n+", response["script_text"].strip()))
+    phrases = [part for phrase in phrases
+               for part in textwrap.wrap(phrase, width=190, break_long_words=False,
+                                         break_on_hyphens=False)]
+    try:
+        if not 2 <= len(phrases) <= 420 or target_ms <= TIMER_SECONDS * 1000:
+            raise ValueError("REALTIME_SCRIPT_SEGMENT_LIMIT")
+        with TemporaryDirectory(prefix="rt-", dir=output) as root, TemporaryDirectory(prefix="odd-gpu-") as scratch:
+            work = Path(root)
+            speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, target_ms - TIMER_SECONDS * 1000)
+            python = helper.ROOT / ".venv-tensorrt-test/bin/python"
+            with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener:
+                render_phrase(helper, runtime, speech[0][0], "cold")
+                if response.get("hold_for_release"):
+                    scripted.retry_script_request(
+                        lambda: post(base, "/api/odd-tv/worker/prepared", key,
+                                     {**lease, "presentation_duration_ms": target_ms, "hold_for_release": True}),
+                        "REALTIME_HOLD_RETRY", show_id,
+                    )
+                    print("REALTIME_READY_FOR_RELEASE", show_id, flush=True)
+                    token = await_release(post, base, key, show_id, scripted, runtime[2])
+                    if token is None:
+                        return
+                    lease["lease_token"] = token
+                sock = work / "tv.sock"
+                listener.bind(str(sock))
+                listener.listen(1)
+                timing = scripted.retry_script_request(
+                    lambda: post(base, "/api/odd-tv/worker/prepared", key,
+                                 {**lease, "presentation_duration_ms": target_ms}),
+                    "REALTIME_PREPARE_RETRY", show_id,
+                )
+                public_timing_set = True
+                start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
+                end = datetime.fromisoformat(timing["end_at"].replace("Z", "+00:00")).timestamp()
+                staging = work / "job.json"
+                staging.write_text(json.dumps({
+                    **lease, "scripted_show": show_id, "question_id": None, "raw_socket": str(sock),
+                    "play_after": start, "lease_expires_at": end, "frame_count": target_ms * FPS // 1000,
+                }))
+                staging.replace(pending)
+                listener.settimeout(max(1, start + 10 - time.time()))
+                with listener.accept()[0] as wire:
+                    wire.settimeout(12)
+                    render_show(helper, runtime, speech, phrases, worker["synthesize_azure"], scripted,
+                                work, start, end, wire)
+                print("REALTIME_PRESENTATION_SENT", show_id, flush=True)
+    except Exception as error:
+        try:
+            post(base, "/api/odd-tv/worker/ack", key, {**lease, "aired": False,
+                 "script_preparation_failed": True, "stream_delivery_failed": public_timing_set,
+                 "script_error": "script_length" if isinstance(error, scripted.ScriptLengthError) else "render_failed",
+                 "script_measured_ms": getattr(error, "measured_ms", None)})
+        except Exception as ack_error:
+            print("REALTIME_FAILURE_ACK", type(ack_error).__name__, flush=True)
+        raise
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+class LiveFrames:
+    """Read ahead on a background thread and take complete A/V pairs at 25 FPS."""
+    def __init__(self, path, expected, compose, width, height):
+        self.frames = queue.Queue(maxsize=START_BUFFER)
+        self.ready = threading.Event()
+        self.closed = threading.Event()
+        self.error = None
+        self.wire = socket.socket(socket.AF_UNIX)
+        self.wire.settimeout(4)
+        try:
+            self.wire.connect(str(path))
+        except BaseException:
+            self.wire.close()
+            raise
+        reader = threading.Thread(target=self.read, args=(expected, compose, width, height), daemon=True)
+        reader.start()
+        if not self.ready.wait(timeout=6) or self.error:
+            self.close()
+            raise RuntimeError("REALTIME_START_BUFFER_FAILED") from self.error
+
+    def read(self, expected, compose, width, height):
+        import numpy as np
+        from odd_live_raw_renderer import HEADER, read_exact
+
+        try:
+            with self.wire.makefile("rb") as stream:
+                for offset in range(expected):
+                    w, h, channels = HEADER.unpack(read_exact(stream, HEADER.size))
+                    if not 0 < w <= 4096 or not 0 < h <= 4096 or channels != 3:
+                        raise ValueError("REALTIME_INVALID_FRAME")
+                    pcm = read_exact(stream, PCM_BYTES)
+                    pixels = read_exact(stream, w * h * channels)
+                    frame = np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, channels)
+                    if frame.shape[:2] != (height, width):
+                        frame = compose(frame, width, height)
+                    if offset == expected - 1 and HEADER.unpack(read_exact(stream, HEADER.size)) != (0, 0, 0):
+                        raise ValueError("REALTIME_MISSING_END_MARKER")
+                    while not self.closed.is_set():
+                        try:
+                            self.frames.put((frame, pcm), timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+                    else:
+                        return
+                    if offset + 1 == min(START_BUFFER, expected):
+                        self.ready.set()
+        except Exception as error:
+            self.error = error
+        finally:
+            self.close()
+            self.ready.set()
+
+    def take(self):
+        if self.error:
+            raise RuntimeError("REALTIME_STREAM_FAILED") from self.error
+        return self.frames.get_nowait()
+
+    def close(self):
+        self.closed.set()
+        try:
+            self.wire.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.wire.close()

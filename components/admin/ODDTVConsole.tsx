@@ -292,10 +292,10 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
         {broadcast.show.phase==="error"?(broadcast.show.error==="script_length"
           ?`The recorded script does not fit the presentation time.${broadcast.show.measured_seconds && broadcast.show.presentation_seconds
             ?` Recorded: ${broadcast.show.measured_seconds}s. Target: ${broadcast.show.presentation_seconds}s.`:""} Stop the stream and adjust the script or duration.`
-          :broadcast.show.error==="update_required"?"Update the Diana worker to render this show."
-          :"Diana could not render the presentation. Stop the stream before retrying.")
-          :broadcast.show.phase==="rendering"?"Rendering the presentation on Diana"
-          :broadcast.show.phase==="ready"?"Video ready"
+          :broadcast.show.error==="update_required"?"Update the Diana worker to prepare this show."
+          :"Diana could not prepare the presentation. Stop the stream before retrying.")
+          :broadcast.show.phase==="rendering"?"Preparing the presentation on Diana"
+          :broadcast.show.phase==="ready"?"Ready to go live"
           :broadcast.show.phase==="starting"?"Preparing playback on Diana"
           :broadcast.show.phase==="scheduled"?`Scheduled for ${new Date(broadcast.show.start_at).toLocaleString()}`
           :"Presentation on air"}
@@ -362,7 +362,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
         <p className="text-xs text-fg-muted">{scriptWords} words{validDuration?` · aim for about ${targetWords}`:""}</p>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch()} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scheduledAt?"Schedule show":"Prepare video"}</button>
+        <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch()} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scheduledAt?"Schedule show":"Prepare show"}</button>
         <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null} onClick={()=>void launch(true)} className="rounded-full border border-border px-4 py-2.5 text-sm font-semibold disabled:opacity-50">Save private rehearsal</button>
         {retryShowId!==null?<button type="button" disabled={busy} onClick={()=>void retryStart(retryShowId)} className="rounded-full border border-border px-4 py-2.5 text-sm font-semibold text-fg disabled:opacity-50">Retry Show {retryShowId}</button>:null}
         <span className="text-sm text-fg-muted">{selected.length}/{productLimit} products selected</span>
