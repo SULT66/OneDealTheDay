@@ -40,7 +40,48 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
 '''
 
 
-def replace_encoder(source):
+def instrument_gpu_batches(source, pad_final_batch):
+    stream_methods = [node for node in ast.walk(ast.parse(source))
+                      if isinstance(node, ast.FunctionDef) and node.name == "inference_stream"]
+    if len(stream_methods) != 1:
+        raise ValueError("Expected exactly one MuseTalk inference_stream method.")
+    [method] = stream_methods
+    batches = [node for node in method.body if isinstance(node, ast.For)
+               and isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Name)
+               and node.iter.func.id == "datagen"]
+    if len(batches) != 1:
+        raise ValueError("Expected exactly one MuseTalk frame batch loop.")
+    [batch] = batches
+    original = ast.get_source_segment(source, batch)
+    start = "            if torch.cuda.is_available():"
+    end = "            vae_seconds += time.perf_counter() - stage_start\n"
+    guard = "if frame_index >= total_frames:\n                    break"
+    if original.count(end) != 1 or guard not in original or start not in original:
+        raise ValueError("MuseTalk batch timers or frame limit changed.")
+    before = """            input_batch_size = len(latent_batch)
+            previous_unet = unet_seconds
+            previous_vae = vae_seconds
+"""
+    if pad_final_batch:
+        before += """            missing = self.batch_size - input_batch_size
+            if missing > 0:
+                whisper_batch = torch.cat((whisper_batch, whisper_batch[-1:].expand(missing, *whisper_batch.shape[1:])))
+                latent_batch = torch.cat((latent_batch, latent_batch[-1:].expand(missing, *latent_batch.shape[1:])))
+"""
+    after = """            unet_batch_seconds = unet_seconds - previous_unet
+            vae_batch_seconds = vae_seconds - previous_vae
+            if input_batch_size != len(latent_batch) or unet_batch_seconds + vae_batch_seconds >= 0.75:
+                print(f"RAW_GPU_BATCH offset={frame_index} input={input_batch_size} "
+                      f"gpu={len(latent_batch)} unet_s={unet_batch_seconds:.3f} "
+                      f"vae_s={vae_batch_seconds:.3f}", flush=True)
+"""
+    replacement = original.replace(start, before + start, 1).replace(end, end + after, 1)
+    lines = source.splitlines(keepends=True)
+    indent = " " * batch.col_offset
+    return "".join(lines[:batch.lineno - 1]) + indent + replacement + "\n" + "".join(lines[batch.end_lineno:])
+
+
+def replace_encoder(source, *, pad_final_batch=False, trace_batches=False):
     original = [node for node in ast.parse(source).body
                 if isinstance(node, ast.FunctionDef) and node.name == "encode_speech_clip"]
     if len(original) != 1 or "avatar.inference_stream" not in ast.get_source_segment(source, original[0]):
@@ -48,6 +89,8 @@ def replace_encoder(source):
     [encoder] = original
     lines = source.splitlines(keepends=True)
     updated = "".join(lines[:encoder.lineno - 1]) + RAW_ENCODER + "".join(lines[encoder.end_lineno:])
+    if pad_final_batch or trace_batches:
+        updated = instrument_gpu_batches(updated, pad_final_batch)
     compile(updated, "private-raw-renderer", "exec")
     return updated
 
@@ -188,6 +231,10 @@ def main():
                         help="Pad sequence WAVs to the same length to isolate effects of changing tensor shapes.")
     parser.add_argument("--max-buffer", type=float,
                         help="Check sustained sequence speed and frame delivery within this startup buffer in seconds.")
+    parser.add_argument("--pad-final-batch", action="store_true",
+                        help="Use a full GPU batch for the tail; keep the original speech and output frame count.")
+    parser.add_argument("--trace-batches", action="store_true",
+                        help="Log GPU timings for slow batches without padding the tail.")
     options = parser.parse_args()
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
@@ -224,7 +271,8 @@ def main():
         private_config = work / "realtime.yaml"
         private_config.write_text(yaml.safe_dump({avatar: dict(settings, preparation=False, audio_clips={})}))
         raw_renderer = work / "raw_renderer.py"
-        raw_renderer.write_text(replace_encoder(renderer.read_text()))
+        raw_renderer.write_text(replace_encoder(renderer.read_text(), pad_final_batch=options.pad_final_batch,
+                                                trace_batches=options.trace_batches))
         queue_path = work / "queue"
         (queue_path / "inbox").mkdir(parents=True)
         (queue_path / "out").mkdir()
