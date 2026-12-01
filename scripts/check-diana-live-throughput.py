@@ -57,15 +57,18 @@ def wav_duration(path):
         return audio.getnframes() / audio.getframerate()
 
 
-def select_audio():
+def select_audio(count=1):
     paths = list(HOST.glob("script-*/part-*/synced.wav")) + list(HOST.glob("turn-*/part-*/speech.wav"))
+    selected = []
     for path in sorted(paths, key=lambda item: item.stat().st_mtime, reverse=True):
         try:
             if 4 <= wav_duration(path) <= 18:
-                return path
+                selected.append(path)
+                if len(selected) == count:
+                    return selected
         except (OSError, EOFError, wave.Error):
             continue
-    raise ValueError("No recent speech WAV of 4–18 seconds was found. Use --audio with a recorded WAV.")
+    raise ValueError(f"Found {len(selected)} recent speech WAVs of 4–18 seconds; need {count}.")
 
 
 def read_exact(stream, size):
@@ -134,6 +137,19 @@ def probe(listener, queue_path, process, audio, fps, label):
             except TimeoutError as error:
                 raise TimeoutError(f"{label}: MuseTalk stopped responding while reading frames.") from error
     print(f"RAW_LIVE_{label.upper()} fps={fps} " + " ".join(f"{key}={value}" for key, value in metrics.items()), flush=True)
+    return started, metrics
+
+
+def probe_sequence(listener, queue_path, process, audio, fps):
+    origin = time.monotonic()
+    audio_elapsed = 0.0
+    buffer_seconds = 0.0
+    for index, sample in enumerate(audio, start=1):
+        started, metrics = probe(listener, queue_path, process, sample, fps, f"phrase_{index}")
+        buffer_seconds = max(buffer_seconds, started - origin + metrics["minimum_start_buffer_s"] - audio_elapsed)
+        audio_elapsed += wav_duration(sample)
+    print(f"RAW_LIVE_SEQUENCE fps={fps} phrases={len(audio)} audio_s={audio_elapsed:.2f} "
+          f"wall_s={time.monotonic() - origin:.2f} minimum_start_buffer_s={buffer_seconds:.2f}", flush=True)
 
 
 def main():
@@ -142,8 +158,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--fps", type=int, choices=(8, 10, 12, 15, 25), default=10)
+    parser.add_argument("--sequence", type=int, choices=range(2, 13),
+                        help="After warming up, measure consecutive jobs using this many existing speech WAVs.")
     options = parser.parse_args()
-    audio = options.audio.expanduser().resolve(strict=True) if options.audio else select_audio()
+    samples = select_audio(options.sequence) if options.sequence else []
+    audio = options.audio.expanduser().resolve(strict=True) if options.audio else (samples or select_audio())[0]
     if not 4 <= wav_duration(audio) <= 18:
         parser.error("Choose a speech WAV between 4 and 18 seconds.")
     busy = subprocess.run(["pgrep", "-f", r"[o]dd_live_stream(\.py)?([[:space:]]|$).*--daemon"],
@@ -188,6 +207,8 @@ def main():
             try:
                 for label in ("cold", "warm"):
                     probe(listener, queue_path, process, audio, options.fps, label)
+                if samples:
+                    probe_sequence(listener, queue_path, process, samples, options.fps)
             except (ValueError, OSError, EOFError, RuntimeError) as error:
                 print(f"RAW_LIVE_FAILED {error} log={log_path}", file=sys.stderr)
                 with log_path.open(errors="replace") as output:
