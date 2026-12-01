@@ -21,6 +21,23 @@ HOST = ROOT / "output" / "odd-live-host"
 HEADER = struct.Struct("!III")
 
 RAW_ENCODER = '''
+def _raw_prefetch_batches(batches):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch():
+        with torch.no_grad():
+            return next(batches, None)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(fetch)
+        while True:
+            decoded = pending.result()
+            if decoded is None:
+                return
+            pending = executor.submit(fetch)
+            yield decoded
+
+
 def encode_speech_clip(avatar, audio_path, output_path, fps):
     import os
     import socket
@@ -60,7 +77,8 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
 '''
 
 
-def instrument_gpu_batches(source, pad_final_batch, channels_last=False, tensorrt=False):
+def instrument_gpu_batches(source, pad_final_batch, channels_last=False, tensorrt=False, overlap=False):
+    import textwrap
     stream_methods = [node for node in ast.walk(ast.parse(source))
                       if isinstance(node, ast.FunctionDef) and node.name == "inference_stream"]
     if len(stream_methods) != 1:
@@ -115,10 +133,28 @@ def instrument_gpu_batches(source, pad_final_batch, channels_last=False, tensorr
                                                conversion[:-1] + ", memory_format=torch.channels_last)", 1)
     lines = source.splitlines(keepends=True)
     indent = " " * batch.col_offset
-    return "".join(lines[:batch.lineno - 1]) + indent + replacement + "\n" + "".join(lines[batch.end_lineno:])
+    replacement = indent + replacement
+    if overlap:
+        boundary = "            for res_frame in recon:\n"
+        if replacement.count(boundary) != 1:
+            raise ValueError("MuseTalk frame blending loop changed.")
+        gpu, cpu = replacement.split(boundary, 1)
+        gpu = gpu.replace("offset={frame_index}", "offset={batch_offset}")
+        replacement = (
+            indent + "def decode_batches():\n"
+            + indent + "    nonlocal unet_seconds, vae_seconds\n"
+            + indent + "    batch_offset = 0\n"
+            + textwrap.indent(gpu, "    ")
+            + indent + "        batch_offset += input_batch_size\n"
+            + indent + "        yield recon\n\n"
+            + indent + "for recon in _raw_prefetch_batches(decode_batches()):\n"
+            + boundary + cpu
+        )
+    return "".join(lines[:batch.lineno - 1]) + replacement + "\n" + "".join(lines[batch.end_lineno:])
 
 
-def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, channels_last=False, tensorrt=False):
+def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, channels_last=False, tensorrt=False,
+                    overlap=False):
     original = [node for node in ast.parse(source).body
                 if isinstance(node, ast.FunctionDef) and node.name == "encode_speech_clip"]
     if len(original) != 1 or "avatar.inference_stream" not in ast.get_source_segment(source, original[0]):
@@ -126,8 +162,8 @@ def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, chann
     [encoder] = original
     lines = source.splitlines(keepends=True)
     updated = "".join(lines[:encoder.lineno - 1]) + RAW_ENCODER + "".join(lines[encoder.end_lineno:])
-    if pad_final_batch or trace_batches or channels_last or tensorrt:
-        updated = instrument_gpu_batches(updated, pad_final_batch, channels_last, tensorrt)
+    if pad_final_batch or trace_batches or channels_last or tensorrt or overlap:
+        updated = instrument_gpu_batches(updated, pad_final_batch, channels_last, tensorrt, overlap)
     compile(updated, "private-raw-renderer", "exec")
     return updated
 
@@ -276,6 +312,8 @@ def main():
                         help="Test a different GPU memory layout with the same models and numerical precision.")
     parser.add_argument("--tensorrt", action="store_true",
                         help="Compile UNet and the VAE decoder with an installed Torch-TensorRT backend.")
+    parser.add_argument("--overlap", action="store_true",
+                        help="Decode the next GPU batch while blending and sending the current one.")
     options = parser.parse_args()
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
@@ -322,7 +360,8 @@ def main():
         raw_renderer = work / "raw_renderer.py"
         raw_renderer.write_text(replace_encoder(renderer.read_text(), pad_final_batch=options.pad_final_batch,
                                                 trace_batches=options.trace_batches,
-                                                channels_last=options.channels_last, tensorrt=options.tensorrt))
+                                                channels_last=options.channels_last, tensorrt=options.tensorrt,
+                                                overlap=options.overlap))
         queue_path = work / "queue"
         (queue_path / "inbox").mkdir(parents=True)
         (queue_path / "out").mkdir()
