@@ -27,6 +27,16 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wire:
         wire.connect(os.environ["ODD_PRIVATE_FRAME_PROBE"])
+        if not getattr(avatar, "_raw_probe_gpu_configured", False):
+            channels_last = os.environ.get("ODD_PRIVATE_CHANNELS_LAST") == "1"
+            if channels_last:
+                unet.model.to(memory_format=torch.channels_last)
+                vae.vae.to(memory_format=torch.channels_last)
+            print(f"RAW_GPU_CONFIG channels_last={channels_last} "
+                  f"unet_dtype={unet.model.dtype} vae_dtype={vae.vae.dtype} "
+                  f"cudnn={torch.backends.cudnn.version()} "
+                  f"cudnn_benchmark={torch.backends.cudnn.benchmark}", flush=True)
+            avatar._raw_probe_gpu_configured = True
 
         def send_frame(frame, _audio):
             height, width, channels = frame.shape
@@ -40,7 +50,7 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
 '''
 
 
-def instrument_gpu_batches(source, pad_final_batch):
+def instrument_gpu_batches(source, pad_final_batch, channels_last=False):
     stream_methods = [node for node in ast.walk(ast.parse(source))
                       if isinstance(node, ast.FunctionDef) and node.name == "inference_stream"]
     if len(stream_methods) != 1:
@@ -76,12 +86,24 @@ def instrument_gpu_batches(source, pad_final_batch):
                       f"vae_s={vae_batch_seconds:.3f}", flush=True)
 """
     replacement = original.replace(start, before + start, 1).replace(end, end + after, 1)
+    if channels_last:
+        for variable in ("latent_batch", "pred_latents"):
+            conversions = [node for node in batch.body if isinstance(node, ast.Assign)
+                           and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                           and node.targets[0].id == variable and isinstance(node.value, ast.Call)
+                           and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "to"
+                           and isinstance(node.value.func.value, ast.Name) and node.value.func.value.id == variable]
+            if len(conversions) != 1:
+                raise ValueError(f"MuseTalk {variable} conversion changed.")
+            conversion = ast.get_source_segment(source, conversions[0])
+            replacement = replacement.replace(conversion,
+                                               conversion[:-1] + ", memory_format=torch.channels_last)", 1)
     lines = source.splitlines(keepends=True)
     indent = " " * batch.col_offset
     return "".join(lines[:batch.lineno - 1]) + indent + replacement + "\n" + "".join(lines[batch.end_lineno:])
 
 
-def replace_encoder(source, *, pad_final_batch=False, trace_batches=False):
+def replace_encoder(source, *, pad_final_batch=False, trace_batches=False, channels_last=False):
     original = [node for node in ast.parse(source).body
                 if isinstance(node, ast.FunctionDef) and node.name == "encode_speech_clip"]
     if len(original) != 1 or "avatar.inference_stream" not in ast.get_source_segment(source, original[0]):
@@ -89,8 +111,8 @@ def replace_encoder(source, *, pad_final_batch=False, trace_batches=False):
     [encoder] = original
     lines = source.splitlines(keepends=True)
     updated = "".join(lines[:encoder.lineno - 1]) + RAW_ENCODER + "".join(lines[encoder.end_lineno:])
-    if pad_final_batch or trace_batches:
-        updated = instrument_gpu_batches(updated, pad_final_batch)
+    if pad_final_batch or trace_batches or channels_last:
+        updated = instrument_gpu_batches(updated, pad_final_batch, channels_last)
     compile(updated, "private-raw-renderer", "exec")
     return updated
 
@@ -235,6 +257,8 @@ def main():
                         help="Use a full GPU batch for the tail; keep the original speech and output frame count.")
     parser.add_argument("--trace-batches", action="store_true",
                         help="Log GPU timings for slow batches without padding the tail.")
+    parser.add_argument("--channels-last", action="store_true",
+                        help="Test a different GPU memory layout with the same models and numerical precision.")
     options = parser.parse_args()
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
@@ -272,13 +296,15 @@ def main():
         private_config.write_text(yaml.safe_dump({avatar: dict(settings, preparation=False, audio_clips={})}))
         raw_renderer = work / "raw_renderer.py"
         raw_renderer.write_text(replace_encoder(renderer.read_text(), pad_final_batch=options.pad_final_batch,
-                                                trace_batches=options.trace_batches))
+                                                trace_batches=options.trace_batches,
+                                                channels_last=options.channels_last))
         queue_path = work / "queue"
         (queue_path / "inbox").mkdir(parents=True)
         (queue_path / "out").mkdir()
         socket_path = work / "frames.sock"
         python_path = str(MUSE) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
         env = dict(os.environ, PYTHONPATH=python_path, ODD_PRIVATE_FRAME_PROBE=str(socket_path),
+                   ODD_PRIVATE_CHANNELS_LAST=str(int(options.channels_last)),
                    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
         command = [sys.executable, "-u", str(raw_renderer), "--inference_config", str(private_config),
                    "--unet_model_path", "models/musetalkV15/unet.pth", "--unet_config", "models/musetalkV15/musetalk.json",
