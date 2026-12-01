@@ -259,15 +259,18 @@ function productById(db,show,productId,now=Date.now()) {
   const index=ids.indexOf(Number(productId));
   if(index<0)return {index:-1,product:null};
   const product=db.prepare(
-    "SELECT id,title,brand,retailer_name,description,current_price,currency,checked_at,image_url,affiliate_url,availability FROM products WHERE id=? AND market=? AND status='published'"
+    "SELECT id,title,brand,retailer_name,description,current_price,original_price,currency,checked_at,image_url,affiliate_url,availability FROM products WHERE id=? AND market=? AND status='published'"
   ).get(ids[index],show.market);
   if(!product)return {index,product:null};
   const checked=Date.parse(product.checked_at||"");
-  const priceVerified=Number.isFinite(checked) && now-checked<60*60000 && now>=checked;
+  const priceVerified=Number.isFinite(checked) && now-checked<60*60000 && now>=checked
+    && Number.isFinite(product.current_price) && product.current_price>0;
+  const referencePrice=priceVerified && Number.isFinite(product.original_price)
+    && product.original_price>product.current_price ? product.original_price : null;
   return {index,product:{
     id:product.id,title:product.title,brand:product.brand,
     retailer_name:product.retailer_name,description:product.description,
-    price:priceVerified?product.current_price:null,currency:product.currency,
+    price:priceVerified?product.current_price:null,reference_price:referencePrice,currency:product.currency,
     image_url:product.image_url,affiliate_url:product.affiliate_url,
     stock_status:"unknown",
     price_verified:priceVerified

@@ -7,7 +7,7 @@ import {analyticsSessionId} from "@/lib/analyticsSession";
 
 type Product = {
   id:number;title:string;brand:string|null;retailer_name:string|null;
-  description:string|null;price:number|null;currency:string|null;
+  description:string|null;price:number|null;reference_price?:number|null;currency:string|null;
   image_url:string|null;affiliate_url:string|null;price_verified:boolean;
 };
 type Show = {
@@ -72,9 +72,7 @@ export function ODDLiveTvExperience({
   },[market,show?.show_id]);
 
   const product=show?.product;
-  const price=product?.price!=null&&product.currency
-    ?new Intl.NumberFormat("en-US",{style:"currency",currency:product.currency}).format(product.price)
-    :null;
+  const offer=product?formatOffer(product):null;
 
   const compactControl=<button type="button" onClick={onCompactToggle} aria-label={compact?"Restore live player":"Minimize live player"} title={compact?"Restore player":"Mini player"}><LiveIcon name={compact?"restore":"minimize"}/></button>;
   return (
@@ -89,9 +87,20 @@ export function ODDLiveTvExperience({
           <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
             <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":"Standby"}
           </span>
-          {show?.state==="live"?<LiveElapsed key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
+          {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
         </div>
         {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
+        {show?.state==="live"&&product&&!compact?(
+          <section className={styles.onScreenProduct} aria-label="On-air offer">
+            {product.image_url?<img src={product.image_url} alt="" className={styles.onScreenImage}/>:null}
+            <div className={styles.onScreenDetails}>
+              <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
+              <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
+              {offer?<OfferPrices offer={offer}/>:<span className={styles.onScreenStore}>Check price at store</span>}
+              {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
+            </div>
+          </section>
+        ):null}
       </div>
       {!compact?<aside className={styles.sidebar} aria-label="Featured product">
         <section className={styles.productSection} aria-label="Currently featured product">
@@ -103,7 +112,7 @@ export function ODDLiveTvExperience({
             <div className={styles.productDetails}>
             <p className={styles.retailer}>{product.retailer_name||product.brand||"Featured find"}</p>
             <h3 className={styles.productTitle}>{product.title}</h3>
-            {price&&product.price_verified?<p className={styles.price}>{price}</p>:null}
+            {offer?<OfferPrices offer={offer}/>:null}
             {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.shopButton}>Shop this find <LiveIcon name="arrow"/></a>:null}
             </div>
             <p className={styles.shopNote}>Purchase on the store’s website. Final price and availability may change.</p>
@@ -114,21 +123,38 @@ export function ODDLiveTvExperience({
   );
 }
 
-function LiveElapsed({start,end,serverNow}:{start:string;end:string;serverNow?:string}) {
+function formatOffer(product:Product) {
+  if(!product.price_verified||product.price==null||!Number.isFinite(product.price)||product.price<=0
+    ||!product.currency||!/^[A-Z]{3}$/.test(product.currency))return null;
+  const money=new Intl.NumberFormat("en-US",{style:"currency",currency:product.currency});
+  const price=money.format(product.price);
+  const reference=product.reference_price;
+  if(reference==null||!Number.isFinite(reference)||reference<=product.price||money.format(reference)===price)
+    return {price,reference:null,savings:null};
+  return {price,reference:money.format(reference),savings:money.format(reference-product.price)};
+}
+
+function OfferPrices({offer}:{offer:NonNullable<ReturnType<typeof formatOffer>>}) {
+  return <div className={styles.offerPrices}>
+    <strong className={styles.price} aria-label={"Current price "+offer.price}>{offer.price}</strong>
+    {offer.reference?<span className={styles.referencePrice}>Seller list <s>{offer.reference}</s></span>:null}
+    {offer.savings?<span className={styles.offerSavings}>Save {offer.savings}</span>:null}
+  </div>;
+}
+
+function LiveClock({start,end,serverNow}:{start:string;end:string;serverNow?:string}) {
   const startMs=Date.parse(start);
   const endMs=Date.parse(end);
   const initialServerMs=Date.parse(serverNow??"");
-  const [seconds,setSeconds]=useState(()=>Number.isFinite(initialServerMs)&&Number.isFinite(startMs)&&Number.isFinite(endMs)
-    ? Math.floor(Math.max(0,Math.min(endMs,initialServerMs)-startMs)/1000)
-    : 0);
+  const [clock,setClock]=useState(()=>clockAt(initialServerMs,startMs,endMs));
 
   useEffect(()=>{
     if(!Number.isFinite(startMs)||!Number.isFinite(endMs))return;
     const serverMs=Number.isFinite(initialServerMs)?initialServerMs:Date.now();
     const anchor=performance.now();
     const update=()=>{
-      const elapsed=Math.floor(Math.max(0,Math.min(endMs,serverMs+performance.now()-anchor)-startMs)/1000);
-      setSeconds(previous=>Math.max(previous,elapsed));
+      const next=clockAt(serverMs+performance.now()-anchor,startMs,endMs);
+      setClock(previous=>previous.elapsed===next.elapsed&&previous.remaining===next.remaining?previous:next);
     };
     update();
     const interval=window.setInterval(update,250);
@@ -136,8 +162,22 @@ function LiveElapsed({start,end,serverNow}:{start:string;end:string;serverNow?:s
   },[startMs,endMs,initialServerMs]);
 
   if(!Number.isFinite(startMs)||!Number.isFinite(endMs))return null;
-  const time=[Math.floor(seconds/60),seconds%60].map(unit=>String(unit).padStart(2,"0")).join(":");
-  return <time className={styles.liveClock} dateTime={"PT"+seconds+"S"} aria-label={"Elapsed broadcast time "+time}>{time}</time>;
+  return <>
+    <time className={styles.liveClock} dateTime={"PT"+clock.elapsed+"S"} aria-label={"Elapsed broadcast time "+clockText(clock.elapsed)}>{clockText(clock.elapsed)}</time>
+    <time className={styles.countdown} dateTime={"PT"+clock.remaining+"S"} aria-label={"Broadcast time remaining "+clockText(clock.remaining)}>
+      {clockText(clock.remaining)} left
+    </time>
+  </>;
+}
+
+function clockAt(now:number,start:number,end:number) {
+  if(![now,start,end].every(Number.isFinite))return {elapsed:0,remaining:0};
+  const current=Math.max(start,Math.min(end,now));
+  return {elapsed:Math.floor((current-start)/1000),remaining:Math.ceil((end-current)/1000)};
+}
+
+function clockText(seconds:number) {
+  return [Math.floor(seconds/60),seconds%60].map(unit=>String(unit).padStart(2,"0")).join(":");
 }
 
 function LiveIcon({name}:{name:string}) {
