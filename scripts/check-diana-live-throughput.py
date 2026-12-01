@@ -50,6 +50,8 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
         if not getattr(avatar, "_raw_probe_gpu_configured", False):
             channels_last = os.environ.get("ODD_PRIVATE_CHANNELS_LAST") == "1"
             tensorrt = os.environ.get("ODD_PRIVATE_TENSORRT") == "1"
+            if os.environ.get("ODD_PRIVATE_UNET_FP32") == "1":
+                unet.model.to(dtype=torch.float32)
             if os.environ.get("ODD_PRIVATE_VAE_FP32") == "1":
                 vae.vae.to(dtype=torch.float32)
             if channels_last:
@@ -129,13 +131,22 @@ def instrument_gpu_batches(source, pad_final_batch, channels_last=False, tensorr
         unet_call = "pred_latents = unet.model("
         if replacement.count(unet_call) != 1:
             raise ValueError("MuseTalk UNet call changed.")
-        replacement = replacement.replace(unet_call, "pred_latents = self._raw_probe_unet(", 1)
+        replacement = replacement.replace(unet_call,
+                                           "audio_feature_batch = audio_feature_batch.to(dtype=unet.model.dtype)\n"
+                                           "            pred_latents = self._raw_probe_unet(", 1)
+        convert_latents = "            pred_latents = pred_latents.to("
+        if replacement.count(convert_latents) != 1:
+            raise ValueError("MuseTalk VAE input conversion changed.")
+        replacement = replacement.replace(convert_latents, """            if not torch.isfinite(pred_latents).all().item():
+                print("RAW_LIVE_QUALITY_FAILED stage=UNET_LATENTS reason=nonfinite", flush=True)
+                raise ValueError("MuseTalk UNet produced nonfinite latents.")
+""" + convert_latents, 1)
         decode_call = "            recon = vae.decode_latents(pred_latents)"
         if replacement.count(decode_call) != 1:
             raise ValueError("MuseTalk VAE call changed.")
-        replacement = replacement.replace(decode_call, """            if not torch.isfinite(pred_latents).all().item():
-                print("RAW_LIVE_QUALITY_FAILED stage=UNET_LATENTS reason=nonfinite", flush=True)
-                raise ValueError("MuseTalk UNet produced nonfinite latents.")
+        replacement = replacement.replace(decode_call, """            if vae.vae.dtype != unet.model.dtype and not torch.isfinite(pred_latents).all().item():
+                print("RAW_LIVE_QUALITY_FAILED stage=VAE_INPUT reason=nonfinite_after_cast", flush=True)
+                raise ValueError("MuseTalk latents overflowed when converted to the VAE dtype.")
 """ + decode_call, 1)
     if channels_last:
         for variable in ("latent_batch", "pred_latents"):
@@ -470,13 +481,15 @@ def main():
                         help="Compile UNet and the VAE decoder with an installed Torch-TensorRT backend.")
     parser.add_argument("--vae-fp32", action="store_true",
                         help="Run the VAE in FP32 during the TensorRT probe.")
+    parser.add_argument("--unet-fp32", action="store_true",
+                        help="Run the UNet and its input features in FP32 during the TensorRT probe.")
     parser.add_argument("--overlap", action="store_true",
                         help="Decode the next GPU batch while blending and sending the current one.")
     parser.add_argument("--preview-port", type=int,
                         help="Play the sequence as live WebM on localhost without saving a video.")
     options = parser.parse_args()
-    if options.vae_fp32 and not options.tensorrt:
-        parser.error("--vae-fp32 requires --tensorrt.")
+    if (options.vae_fp32 or options.unet_fp32) and not options.tensorrt:
+        parser.error("FP32 overrides require --tensorrt.")
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
         parser.error("--fixed-seconds needs --sequence, accepts 4–18, and cannot be used with --audio.")
@@ -536,6 +549,7 @@ def main():
                    ODD_PRIVATE_CHANNELS_LAST=str(int(options.channels_last)),
                    ODD_PRIVATE_TENSORRT=str(int(options.tensorrt)),
                    ODD_PRIVATE_VAE_FP32=str(int(options.vae_fp32)),
+                   ODD_PRIVATE_UNET_FP32=str(int(options.unet_fp32)),
                    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
         command = [sys.executable, "-u", str(raw_renderer), "--inference_config", str(private_config),
                    "--unet_model_path", "models/musetalkV15/unet.pth", "--unet_config", "models/musetalkV15/musetalk.json",
