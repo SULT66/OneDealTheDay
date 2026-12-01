@@ -6,8 +6,8 @@ const tv=require("../src/oddTvChannel");
 const time=Date.parse("2026-11-10T20:00:00Z");
 function setup(){
  const db=new Database(":memory:");
- db.exec("CREATE TABLE products(id INTEGER PRIMARY KEY,market TEXT,status TEXT,title TEXT,brand TEXT,retailer_name TEXT,description TEXT,current_price REAL,currency TEXT,checked_at TEXT,image_url TEXT,affiliate_url TEXT,availability TEXT)");
- for(let i=1;i<=10;i++)db.prepare("INSERT INTO products VALUES(?, 'us', 'published', ?, 'Demo', 'Store', 'Listing description', 29.99, 'USD', ?, '', '', 'unknown')").run(i,"Product "+i,new Date(time).toISOString());
+ db.exec("CREATE TABLE products(id INTEGER PRIMARY KEY,market TEXT,status TEXT,title TEXT,brand TEXT,retailer_name TEXT,description TEXT,current_price REAL,currency TEXT,checked_at TEXT,image_url TEXT,affiliate_url TEXT,availability TEXT,original_price REAL)");
+ for(let i=1;i<=10;i++)db.prepare("INSERT INTO products VALUES(?, 'us', 'published', ?, 'Demo', 'Store', 'Listing description', 29.99, 'USD', ?, '', '', 'unknown', NULL)").run(i,"Product "+i,new Date(time).toISOString());
  tv.init(db);
  return db;
 }
@@ -61,6 +61,21 @@ test("stale product price is not spoken as current",()=>{
  assert.ok(at);
  const p=tv.currentProduct(db,at,time+1000).product;
  assert.equal(p.price,null);
+ db.close();
+});
+
+test("live graphics receive a seller list price only for a fresh offer with a real price difference",()=>{
+ const db=setup();
+ const id=tv.createShow(db,{productIds:[1,2],now:time});
+ tv.startShow(db,id,{now:time});
+ db.exec("UPDATE products SET original_price=39.99 WHERE id=1");
+ const offer=()=>tv.publicShow(db,"us",time+1000).product;
+ assert.equal(offer().reference_price,39.99);
+ db.exec("UPDATE products SET original_price=current_price WHERE id=1");
+ assert.equal(offer().reference_price,null);
+ db.exec("UPDATE products SET original_price=39.99, checked_at=NULL WHERE id=1");
+ assert.equal(offer().price,null);
+ assert.equal(offer().reference_price,null);
  db.close();
 });
 
