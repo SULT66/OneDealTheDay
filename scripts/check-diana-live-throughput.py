@@ -1,6 +1,7 @@
 """Measure Diana's raw MuseTalk frame stream without rendering a video file."""
 import argparse
 import ast
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -74,7 +75,7 @@ def read_exact(stream, size):
     return block
 
 
-def frame_metrics(stream, fps, started, duration):
+def frame_metrics(stream, fps, started, duration, on_first_frame):
     arrivals = []
     while True:
         width, height, channels = HEADER.unpack(read_exact(stream, HEADER.size))
@@ -84,6 +85,8 @@ def frame_metrics(stream, fps, started, duration):
             raise ValueError("MuseTalk sent invalid frame geometry.")
         read_exact(stream, width * height * channels)
         arrivals.append(time.monotonic() - started)
+        if len(arrivals) == 1:
+            on_first_frame(arrivals[0])
     if not arrivals:
         raise ValueError("MuseTalk did not produce frames.")
     minimum_frames = int(duration * fps) - 1
@@ -93,18 +96,19 @@ def frame_metrics(stream, fps, started, duration):
         "frames": len(arrivals),
         "first_frame_s": round(arrivals[0], 2),
         "total_s": round(arrivals[-1], 2),
-        "throughput_fps": round(len(arrivals) / max(0.001, arrivals[-1] - arrivals[0]), 2),
+        "throughput_fps": round((len(arrivals) - 1) / max(0.001, arrivals[-1] - arrivals[0]), 2),
         "minimum_start_buffer_s": round(max(at - index / fps for index, at in enumerate(arrivals)), 2),
         "audio_s": round(duration, 2),
     }
 
 
-def probe(listener, queue_path, process, audio, fps, label, log_path):
+def probe(listener, queue_path, process, audio, fps, label):
     target = queue_path / "inbox" / f"raw-probe-{label}.json"
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps({"job_id": target.stem, "audio_path": str(audio)}))
     started = time.monotonic()
     temporary.replace(target)
+    print(f"RAW_LIVE_WAIT phase={label} stage=renderer_connect", flush=True)
     while time.monotonic() - started < 180:
         try:
             connection, _ = listener.accept()
@@ -112,13 +116,23 @@ def probe(listener, queue_path, process, audio, fps, label, log_path):
         except TimeoutError:
             result = queue_path / "out" / target.name
             if process.poll() is not None or result.is_file():
-                raise RuntimeError(f"MuseTalk could not start the raw probe. See {log_path}.")
+                raise RuntimeError(f"{label}: MuseTalk exited or finished the job before connecting.")
     else:
-        raise TimeoutError(f"MuseTalk did not connect. See {log_path}.")
+        raise TimeoutError(f"{label}: MuseTalk did not connect within 180s.")
     with connection:
-        connection.settimeout(20)
+        first_frame_timeout = 180 if label == "cold" else 45
+        connection.settimeout(first_frame_timeout)
+        print(f"RAW_LIVE_WAIT phase={label} stage=first_frame timeout_s={first_frame_timeout}", flush=True)
+
+        def first_frame(elapsed):
+            print(f"RAW_LIVE_FIRST_FRAME phase={label} seconds={elapsed:.2f}", flush=True)
+            connection.settimeout(30)
+
         with connection.makefile("rb") as stream:
-            metrics = frame_metrics(stream, fps, started, wav_duration(audio))
+            try:
+                metrics = frame_metrics(stream, fps, started, wav_duration(audio), first_frame)
+            except TimeoutError as error:
+                raise TimeoutError(f"{label}: MuseTalk stopped responding while reading frames.") from error
     print(f"RAW_LIVE_{label.upper()} fps={fps} " + " ".join(f"{key}={value}" for key, value in metrics.items()), flush=True)
 
 
@@ -173,7 +187,13 @@ def main():
                                        stdin=subprocess.DEVNULL, start_new_session=True)
             try:
                 for label in ("cold", "warm"):
-                    probe(listener, queue_path, process, audio, options.fps, label, log_path)
+                    probe(listener, queue_path, process, audio, options.fps, label)
+            except (ValueError, OSError, EOFError, RuntimeError) as error:
+                print(f"RAW_LIVE_FAILED {error} log={log_path}", file=sys.stderr)
+                with log_path.open(errors="replace") as output:
+                    for line in deque(output, maxlen=35):
+                        print(line.rstrip(), file=sys.stderr)
+                raise SystemExit(1) from None
             finally:
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGTERM)
