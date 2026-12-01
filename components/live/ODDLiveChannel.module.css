@@ -11,21 +11,24 @@
 .stage { position:relative; min-width:0; aspect-ratio:16/9; overflow:hidden; color:white; }
 .player,.fallbackPlayer { position:absolute; inset:0; width:100%; height:100%; border:0; }
 .player { object-fit:contain; object-position:center; }
-.audioButton { position:absolute; z-index:3; top:52px; left:16px; padding:8px 13px; border:1px solid #ffffff70; border-radius:999px; color:white; background:#111e; font-size:12px; font-weight:700; cursor:pointer; }
-.audioButton:hover { color:var(--ink); background:var(--lime); }
 .connecting { position:absolute; top:50%; left:16px; right:16px; margin:0; transform:translateY(-50%); color:white; font-size:13px; text-align:center; pointer-events:none; }
-.onAir { position:absolute; top:14px; left:15px; pointer-events:none; }
+.onAir { position:absolute; top:14px; left:15px; display:flex; align-items:center; gap:5px; pointer-events:none; }
 .liveBadge,.offlineBadge,.viewers { display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border:1px solid #ffffff35; border-radius:999px; background:#121412e8; color:#fff; font-size:11px; font-weight:750; line-height:1.4; }
-.liveBadge { color:#ffb5af; }
-.liveBadge>span,.offlineBadge>span { width:6px; height:6px; border-radius:50%; background:currentColor; }
+.liveBadge { color:#fff; background:#b6252d; border-color:#ff9399; box-shadow:0 0 14px #ed3d5570; letter-spacing:.07em; }
+.statusDot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+.liveBadge .statusDot { animation:liveSignal 1.8s ease-out infinite; }
+.liveClock { padding:5px 8px; border:1px solid #ffffff35; border-radius:999px; background:#121412e8; color:#fff; font-size:11px; font-weight:750; line-height:1.4; font-variant-numeric:tabular-nums; }
+@keyframes liveSignal { 0% { box-shadow:0 0 0 0 #fff9; } 70%,100% { box-shadow:0 0 0 5px transparent; } }
+@media (prefers-reduced-motion:reduce) { .liveBadge .statusDot { animation:none; } }
 .offlineBadge { color:#ddd; }
 .viewers { position:absolute; top:14px; right:15px; pointer-events:none; }
 .viewers svg { width:14px; height:14px; }
-.toolbar { position:absolute; bottom:0; left:0; right:0; display:flex; justify-content:flex-end; padding:24px 14px 47px; background:linear-gradient(transparent,#0008); pointer-events:none; }
+.toolbar { position:absolute; bottom:0; left:0; right:0; display:flex; justify-content:flex-end; padding:16px 14px 11px; background:linear-gradient(transparent,#0008); pointer-events:none; }
 .controls { display:flex; gap:6px; pointer-events:auto; }
-.controls button { display:grid; place-items:center; width:34px; height:34px; border:1px solid #ffffff60; border-radius:10px; background:#141414e8; color:#fff; cursor:pointer; }
-.controls button:hover { color:var(--ink); background:var(--lime); }
-.controls button:focus-visible,.audioButton:focus-visible,.shopButton:focus-visible { outline:3px solid var(--lime); outline-offset:3px; }
+.fallbackControls { position:absolute; top:8px; right:8px; }
+.controls button,.fallbackControls button { display:grid; place-items:center; width:36px; height:36px; border:1px solid #ffffff60; border-radius:10px; background:#141414e8; color:#fff; cursor:pointer; }
+.controls button:hover,.fallbackControls button:hover { color:var(--ink); background:var(--lime); }
+.controls button:focus-visible,.fallbackControls button:focus-visible,.shopButton:focus-visible { outline:3px solid var(--lime); outline-offset:3px; }
 .sidebar { align-self:stretch; min-width:0; border-left:1px solid var(--border); background:var(--surface); }
 .productSection { display:grid; gap:13px; padding:clamp(14px,1.7vw,24px); }
 .sectionLabel { display:flex; align-items:center; gap:7px; color:var(--fg-muted); font-size:10px; font-weight:800; letter-spacing:1.3px; }
@@ -66,11 +69,10 @@
   .shell { border-radius:17px; }
   .header { padding:12px 14px; }
   .heading h2 { font-size:19px; }
-  .toolbar { padding:14px 8px 36px; }
-  .controls button { width:28px; height:28px; }
+  .toolbar { padding:10px 8px 8px; }
+  .controls button { width:32px; height:32px; }
   .controls svg { width:14px; height:14px; }
   .onAir { top:8px; left:8px; }
   .viewers { top:8px; right:8px; }
-  .audioButton { top:40px; left:8px; }
   .mini,.fullscreen { padding:0; }
 }
