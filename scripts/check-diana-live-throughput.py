@@ -43,6 +43,7 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
     import os
     import socket
     import struct
+    import traceback
     import warnings
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wire:
@@ -50,6 +51,7 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
         if not getattr(avatar, "_raw_probe_gpu_configured", False):
             channels_last = os.environ.get("ODD_PRIVATE_CHANNELS_LAST") == "1"
             tensorrt = os.environ.get("ODD_PRIVATE_TENSORRT") == "1"
+            vae_only = os.environ.get("ODD_PRIVATE_TENSORRT_VAE_ONLY") == "1"
             if os.environ.get("ODD_PRIVATE_UNET_FP32") == "1":
                 unet.model.to(dtype=torch.float32)
             if os.environ.get("ODD_PRIVATE_VAE_FP32") == "1":
@@ -61,10 +63,12 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
             if tensorrt:
                 import torch_tensorrt
 
-                avatar._raw_probe_unet = torch.compile(unet.model, backend="torch_tensorrt", dynamic=False)
+                if not vae_only:
+                    avatar._raw_probe_unet = torch.compile(unet.model, backend="torch_tensorrt", dynamic=False)
                 vae.vae.decoder = torch.compile(vae.vae.decoder, backend="torch_tensorrt", dynamic=False)
                 print(f"RAW_TENSORRT_BUILD torch={torch.__version__} "
-                      f"torch_tensorrt={torch_tensorrt.__version__}", flush=True)
+                      f"torch_tensorrt={torch_tensorrt.__version__} "
+                      f"unet_backend={'pytorch' if vae_only else 'tensorrt'} vae_backend=tensorrt", flush=True)
             print(f"RAW_GPU_CONFIG channels_last={channels_last} tensorrt={tensorrt} "
                   f"unet_dtype={unet.model.dtype} vae_dtype={vae.vae.dtype} "
                   f"cudnn={torch.backends.cudnn.version()} "
@@ -85,6 +89,9 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
                 avatar.inference_stream(audio_path, fps, send_frame)
             except RuntimeWarning as error:
                 print(f"RAW_LIVE_QUALITY_FAILED stage=VAE_PIXELS reason={error}", flush=True)
+                raise
+            except Exception:
+                traceback.print_exc()
                 raise
         wire.sendall(struct.pack("!III", 0, 0, 0))
 '''
@@ -479,6 +486,8 @@ def main():
                         help="Test a different GPU memory layout with the same models and numerical precision.")
     parser.add_argument("--tensorrt", action="store_true",
                         help="Compile UNet and the VAE decoder with an installed Torch-TensorRT backend.")
+    parser.add_argument("--tensorrt-vae-only", action="store_true",
+                        help="Keep UNet in PyTorch and compile just the VAE decoder with TensorRT.")
     parser.add_argument("--vae-fp32", action="store_true",
                         help="Run the VAE in FP32 during the TensorRT probe.")
     parser.add_argument("--unet-fp32", action="store_true",
@@ -488,6 +497,8 @@ def main():
     parser.add_argument("--preview-port", type=int,
                         help="Play the sequence as live WebM on localhost without saving a video.")
     options = parser.parse_args()
+    if options.tensorrt_vae_only and not options.tensorrt:
+        parser.error("--tensorrt-vae-only requires --tensorrt.")
     if (options.vae_fp32 or options.unet_fp32) and not options.tensorrt:
         parser.error("FP32 overrides require --tensorrt.")
     if options.fixed_seconds is not None and (
@@ -548,6 +559,7 @@ def main():
         env = dict(os.environ, PYTHONPATH=python_path, ODD_PRIVATE_FRAME_PROBE=str(socket_path),
                    ODD_PRIVATE_CHANNELS_LAST=str(int(options.channels_last)),
                    ODD_PRIVATE_TENSORRT=str(int(options.tensorrt)),
+                   ODD_PRIVATE_TENSORRT_VAE_ONLY=str(int(options.tensorrt_vae_only)),
                    ODD_PRIVATE_VAE_FP32=str(int(options.vae_fp32)),
                    ODD_PRIVATE_UNET_FP32=str(int(options.unet_fp32)),
                    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
