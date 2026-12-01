@@ -82,9 +82,9 @@ def fit_speech(parts, target_ms):
     return fitted
 
 
-def verify_clip(clip, audio_seconds):
+def verify_clip(clip, audio_seconds, expected_frames=None):
     streams = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration,r_frame_rate",
+        "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration,r_frame_rate,nb_frames",
         "-of", "json", str(clip),
     ], text=True, timeout=15))["streams"]
     tracks = {item["codec_type"]: item for item in streams}
@@ -92,6 +92,25 @@ def verify_clip(clip, audio_seconds):
         or any(abs(float(tracks[kind]["duration"]) - audio_seconds) > 0.12
                or abs(float(tracks[kind]["start_time"])) > 0.04 for kind in ("audio", "video"))):
         raise ValueError("SCRIPT_CLIP_AUDIO_VIDEO_ALIGNMENT")
+    if expected_frames is not None and tracks["video"].get("nb_frames") != str(expected_frames):
+        raise ValueError("SCRIPT_CLIP_FRAME_COUNT_MISMATCH")
+
+
+def read_rendered_speech(path, output, frame_count):
+    """Play the same PCM samples that drove the avatar render."""
+    wav = Path(path).resolve(strict=True)
+    if output.resolve(strict=True) not in wav.parents or wav.suffix.lower() != ".wav":
+        raise ValueError("UNTRUSTED_SCRIPT_AUDIO_PATH")
+    expected_samples = frame_count * 1920
+    with wave.open(str(wav), "rb") as audio:
+        if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (48000, 1, 2):
+            raise ValueError("SCRIPT_AUDIO_FORMAT")
+        if audio.getnframes() != expected_samples:
+            raise ValueError("SCRIPT_CLIP_FRAME_COUNT_MISMATCH")
+        pcm = audio.readframes(expected_samples)
+    if len(pcm) != expected_samples * 2:
+        raise ValueError("SCRIPT_AUDIO_TRUNCATED")
+    return pcm
 
 
 def is_transient_script_error(error):
@@ -202,7 +221,9 @@ def render_presentation(worker, response, manifest, fingerprint):
     try:
         cached = json.loads(manifest.read_text())
         if (cached["fingerprint"] == fingerprint and cached["clips"]
-                and all(Path(clip["video"]).is_file() for clip in cached["clips"])):
+                and all(Path(clip["video"]).is_file() and
+                        (not clip.get("speech_wav") or Path(clip["speech_wav"]).is_file())
+                        for clip in cached["clips"])):
             print("SCRIPTED_CLIPS_REUSED", response["show_id"], len(cached["clips"]), flush=True)
             return cached
     except (OSError, ValueError, KeyError, TypeError):
@@ -233,11 +254,15 @@ def render_presentation(worker, response, manifest, fingerprint):
         if not 0 < seconds <= 30:
             raise ScriptLengthError("Script clip is outside the supported duration")
         clip = worker["render_musetalk"](wav, wav.parent, render_fps=25)
-        verify_clip(clip, seconds)
+        expected_frames = samples // 1920 if target_ms else None
+        verify_clip(clip, seconds, expected_frames)
         duration += seconds
         print("SCRIPTED_CLIP_READY", index + 1, len(speech), flush=True)
-        clips.append({"video": str(clip.resolve()), "fallback_slot": fallback_slot,
-                      "final_segment": index == len(speech) - 1})
+        metadata = {"video": str(clip.resolve()), "fallback_slot": fallback_slot,
+                    "final_segment": index == len(speech) - 1}
+        if expected_frames is not None:
+            metadata["speech_wav"] = str(wav.resolve())
+        clips.append(metadata)
 
     cached = {"fingerprint": fingerprint, "clips": clips, "duration_ms": round(duration * 1000)}
     staging = job / manifest.name
@@ -444,6 +469,26 @@ def active_scripted_show(show_id, environ):
     return state.get("desired_state") == "running" and state.get("show_id") == show_id
 
 
+def patch_rendered_speech(player):
+    if "from odd_live_scripted import read_rendered_speech" in player:
+        return player
+    signature = "def decode_clip(video,width,height):"
+    audio_decode = "    samples=subprocess.check_output(["
+    call = "            frames,audio=decode_clip(video,width,height)"
+    if any(player.count(anchor) != 1 for anchor in (signature, audio_decode, call)):
+        raise SystemExit("Unexpected Diana audio decoder. No files changed.")
+    player = player.replace(signature, "def decode_clip(video,width,height,speech_wav=None):", 1)
+    player = player.replace(audio_decode, "    samples=None if speech_wav else subprocess.check_output([", 1)
+    return_point = "    return frames,samples"
+    if player.count(return_point) != 1:
+        raise SystemExit("Unexpected Diana clip decoder. No files changed.")
+    player = player.replace(return_point, '''    if speech_wav:
+        from odd_live_scripted import read_rendered_speech
+        samples=read_rendered_speech(speech_wav,OUTPUT,len(frames))
+''' + return_point, 1)
+    return player.replace(call, "            frames,audio=decode_clip(video,width,height,info.get('speech_wav') if info.get('scripted_show') else None)", 1)
+
+
 def install():
     home = Path.home() / "odd-ai-humans"
     root = home / "gpu-worker"
@@ -530,6 +575,7 @@ def install():
     source, play_source = patch_qna(source, play_source)
     source = patch_tv_delivery(source)
     source, play_source = patch_adaptive_qna(source, play_source)
+    play_source = patch_rendered_speech(play_source)
     poll_marker = '        payload["request_id"] = os.urandom(12).hex()'
     if source.count(poll_marker) != 1:
         raise SystemExit("Unexpected Diana TV poll request. No files changed.")
