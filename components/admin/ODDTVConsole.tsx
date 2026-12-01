@@ -171,10 +171,10 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
     finally{setGenerating(false);}
   }
 
-  async function launch() {
+  async function launch(rehearsal=false) {
     if(!adminKey){setNotice("Enter the admin key above first.");return;}
-    if(!broadcast){setNotice("Waiting for Diana’s controller status.");return;}
-    if(!broadcast.controller_online){setNotice("Diana controller is offline. Start the stream and finish its one-time setup first.");return;}
+    if(!rehearsal&&!broadcast){setNotice("Waiting for Diana’s controller status.");return;}
+    if(!rehearsal&&!broadcast?.controller_online){setNotice("Diana controller is offline. Start the stream and finish its one-time setup first.");return;}
     if(selected.length!==productLimit){setNotice("Choose a featured product.");return;}
     const scheduled=scheduledAt?new Date(scheduledAt):null;
     if(scheduled&&(!Number.isFinite(scheduled.getTime())||scheduled.getTime()<=Date.now())){
@@ -186,12 +186,16 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       const headers={"Content-Type":"application/json","X-Admin-Key":adminKey};
       const create=await fetch("/api/admin/odd-tv/show",{
         method:"POST",headers,
-        body:JSON.stringify({market,product_ids:selected,script,scheduled_at:scheduled?.toISOString()??null,duration_minutes:totalMinutes,manual_start:!scheduled}),
+        body:JSON.stringify({market,product_ids:selected,script,scheduled_at:scheduled?.toISOString()??null,duration_minutes:totalMinutes,manual_start:!scheduled&&!rehearsal,rehearsal_only:rehearsal}),
       });
       const draft=await create.json().catch(()=>({}));
       if(!create.ok)throw new Error(draft.error||"Could not create the ODD Live show.");
       createdShowId=Number(draft.show_id);
       setShowId(createdShowId);
+      if(rehearsal){
+        setNotice("Private rehearsal saved. Use this show ID on Diana.");
+        return;
+      }
       const start=await fetch("/api/admin/odd-tv/show/"+encodeURIComponent(String(draft.show_id))+"/start",{
         method:"POST",headers,
       });
@@ -359,6 +363,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch()} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scheduledAt?"Schedule show":"Prepare video"}</button>
+        <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null} onClick={()=>void launch(true)} className="rounded-full border border-border px-4 py-2.5 text-sm font-semibold disabled:opacity-50">Save private rehearsal</button>
         {retryShowId!==null?<button type="button" disabled={busy} onClick={()=>void retryStart(retryShowId)} className="rounded-full border border-border px-4 py-2.5 text-sm font-semibold text-fg disabled:opacity-50">Retry Show {retryShowId}</button>:null}
         <span className="text-sm text-fg-muted">{selected.length}/{productLimit} products selected</span>
       </div>

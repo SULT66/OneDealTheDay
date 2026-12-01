@@ -4200,7 +4200,8 @@ app.post("/api/admin/odd-tv/show",admin,(req,res)=>{
   try{
     const id=oddTv.createShow(db,{market:marketCode,productIds:req.body?.product_ids,
       scriptText:req.body?.script??null,scheduledAt:req.body?.scheduled_at??null,
-      scriptTarget:req.body?.duration_minutes??null,presentationOnly:true,manualStart:req.body?.manual_start===true,now:Date.now()});
+      scriptTarget:req.body?.duration_minutes??null,presentationOnly:true,manualStart:req.body?.manual_start===true,
+      rehearsalOnly:req.body?.rehearsal_only===true,now:Date.now()});
     return res.status(201).json({show_id:id,state:"draft"});
   }catch(error){return res.status(400).json({error:error.message});}
 });
@@ -4209,7 +4210,7 @@ app.get("/api/admin/odd-tv/show/pending",admin,(req,res)=>{
   if(!oddTvEnabled)return res.status(503).json({error:"ODD TV disabled."});
   const cutoff=new Date(Date.now()-2*60*60*1000).toISOString();
   const show=db.prepare(
-    "SELECT id,created_at,script_text,scheduled_at,market,product_ids FROM odd_tv_shows WHERE status='draft' AND script_text IS NOT NULL AND created_at>? ORDER BY id DESC LIMIT 1"
+    "SELECT id,created_at,script_text,scheduled_at,market,product_ids FROM odd_tv_shows WHERE status='draft' AND rehearsal_only=0 AND script_text IS NOT NULL AND created_at>? ORDER BY id DESC LIMIT 1"
   ).get(cutoff);
   return res.json(show?{show_id:Number(show.id),created_at:show.created_at,script:show.script_text,
     scheduled_at:show.scheduled_at,market:show.market,product_ids:JSON.parse(show.product_ids)}:{show_id:null});
@@ -4280,6 +4281,14 @@ app.get("/api/admin/odd-tv/broadcast/status",admin,(req,res)=>{
 app.post("/api/odd-tv/worker/start",oddWorkerAuth,(req,res)=>{
   res.set("Cache-Control","no-store");
   return res.status(410).json({error:"Create a scripted presentation from the admin console."});
+});
+app.post("/api/odd-tv/worker/rehearsal",oddWorkerAuth,(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(!oddTvEnabled)return res.status(503).json({error:"ODD TV disabled."});
+  const id=req.body?.show_id;
+  if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({error:"Invalid rehearsal ID."});
+  const draft=oddTv.rehearsalDraft(db,id);
+  return draft?res.json(draft):res.status(404).json({error:"Private rehearsal unavailable."});
 });
 app.post("/api/odd-tv/worker/control",oddWorkerAuth,(req,res)=>{
   res.set("Cache-Control","no-store");

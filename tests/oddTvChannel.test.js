@@ -79,6 +79,25 @@ test("live graphics receive a seller list price only for a fresh offer with a re
  db.close();
 });
 
+test("a rehearsal draft can be read by Diana and cannot appear as a public show",()=>{
+ const db=setup();
+ const scheduledAt=new Date(time+60000).toISOString();
+ const opts={productIds:[1],scriptText:"A private Chloe presentation for the example item.",
+   scriptTarget:10,presentationOnly:true,scheduledAt,now:time};
+ const publicId=tv.createShow(db,opts);
+ const id=tv.createShow(db,{...opts,rehearsalOnly:true});
+ assert.equal(tv.rehearsalDraft(db,publicId,time),null);
+ const draft=tv.rehearsalDraft(db,id,time);
+ assert.equal(draft.script_text,opts.scriptText);
+ assert.equal(draft.scheduled_at,scheduledAt);
+ assert.equal(draft.presentation_target_ms,600000);
+ assert.equal(draft.product.id,1);
+ assert.throws(()=>tv.startShow(db,id,{now:time,presentationOnly:true}),/REHEARSAL_IS_PRIVATE/);
+ assert.equal(tv.publicShow(db,"us",time+60000),null);
+ assert.equal(tv.workerShow(db,"us",time),null);
+ db.close();
+});
+
 test("scripted broadcasts wait for media, honor the schedule, and have ten minutes of live Q&A",()=>{
  const db=setup();
  const scheduled=new Date(time+45*60000).toISOString();
