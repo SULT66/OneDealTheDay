@@ -150,6 +150,22 @@ test("a delayed script remains available to the worker after the original end ti
  db.close();
 });
 
+test("a presentation fills the scheduled runtime without a question window",()=>{
+ const db=setup();
+ const start=time+60000;
+ const id=tv.createShow(db,{productIds:[1],scriptText:"The presenter introduces the featured product.",
+   scheduledAt:new Date(start).toISOString(),scriptTarget:10,presentationOnly:true,now:time});
+ tv.startShow(db,id,{now:time});
+ const show=tv.workerShow(db,"us",time).show;
+ assert.equal(tv.presentationTargetMs(show),600000);
+ const timing=tv.prepareScriptedShow(db,show,600000,time);
+ assert.equal(Date.parse(timing.start_at),start);
+ assert.equal(Date.parse(timing.end_at),start+600000);
+ assert.equal(tv.publicShow(db,"us",start).show_id,id);
+ assert.equal(tv.publicShow(db,"us",start+600000),null);
+ db.close();
+});
+
 test("adaptive shows open chat at showtime and size the question windows to the runtime",()=>{
  const db=setup();
  assert.deepEqual(tv.adaptiveQuestionMinutes(10),[5]);

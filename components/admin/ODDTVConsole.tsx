@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useState} from "react";
-import {adaptiveQuestionMinutes,ANSWER_SLOT_SECONDS,MIN_SHOW_MINUTES,MAX_SHOW_MINUTES} from "@/src/oddTvAdaptiveSchedule";
+import {MIN_SHOW_MINUTES,MAX_SHOW_MINUTES} from "@/src/oddTvAdaptiveSchedule";
 
 type BroadcastStatus={
   desired_state:"running"|"stopped";
@@ -9,7 +9,7 @@ type BroadcastStatus={
   controller_online:boolean;
   last_seen:string|null;
   detail:string;
-  show?:{id:number;start_at:string;qna_start_at:string|null;end_at:string;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;question_minutes?:number[]|null;questions?:{id:number;text:string;voice_priority:number}[];phase:"rendering"|"scheduled"|"live"|"questions"|"error"}|null;
+  show?:{id:number;start_at:string;end_at:string;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;phase:"rendering"|"scheduled"|"live"|"error"}|null;
 };
 
 type CatalogProduct={
@@ -37,16 +37,14 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
   const [retryShowId,setRetryShowId]=useState<number|null>(null);
   const [broadcast,setBroadcast]=useState<BroadcastStatus|null>(null);
   const [controlBusy,setControlBusy]=useState(false);
-  const [scripted,setScripted]=useState(true);
   const [script,setScript]=useState("");
   const [scheduledAt,setScheduledAt]=useState("");
   const [duration,setDuration]=useState("10");
   const [generating,setGenerating]=useState(false);
-  const productLimit=scripted?1:2;
+  const productLimit=1;
   const totalMinutes=Number(duration);
   const validDuration=Number.isInteger(totalMinutes)&&totalMinutes>=MIN_SHOW_MINUTES&&totalMinutes<=MAX_SHOW_MINUTES;
-  const questionMinutes=adaptiveQuestionMinutes(totalMinutes);
-  const targetWords=Math.round((totalMinutes-questionMinutes.length*ANSWER_SLOT_SECONDS/60)*150);
+  const targetWords=totalMinutes*150;
   const scriptWords=script.trim()?script.trim().split(/\s+/).length:0;
 
   useEffect(()=>{
@@ -157,29 +155,13 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
     }finally{setControlBusy(false);}
   }
 
-  async function controlQuestion(questionId:number,action:"next"|"skip"|"restore") {
-    if(!adminKey||!broadcast?.show)return;
-    setControlBusy(true);
-    try{
-      const response=await fetch(`/api/admin/odd-tv/show/${broadcast.show.id}/question/${questionId}`,{
-        method:"POST",headers:{"Content-Type":"application/json","X-Admin-Key":adminKey},
-        body:JSON.stringify({action}),
-      });
-      const result=await response.json().catch(()=>({}));
-      if(!response.ok)throw new Error(result.error||"Could not update the question.");
-      setNotice("");
-      await refreshBroadcast();
-    }catch(error){setNotice(error instanceof Error?error.message:"Could not update the question.");}
-    finally{setControlBusy(false);}
-  }
-
   async function generateScript() {
     if(!adminKey||selected.length!==1||!validDuration)return;
     setGenerating(true);setNotice("");
     try{
       const response=await fetch("/api/admin/odd-tv/script",{
         method:"POST",headers:{"Content-Type":"application/json","X-Admin-Key":adminKey},
-        body:JSON.stringify({market,product_id:selected[0],duration_minutes:totalMinutes,adaptive_qna:true}),
+        body:JSON.stringify({market,product_id:selected[0],duration_minutes:totalMinutes}),
       });
       const result=await response.json().catch(()=>({}));
       if(!response.ok||typeof result.script!=="string")throw new Error(result.error||"Could not generate the script.");
@@ -188,13 +170,13 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
     finally{setGenerating(false);}
   }
 
-  async function launch(manual:boolean) {
+  async function launch() {
     if(!adminKey){setNotice("Enter the admin key above first.");return;}
     if(!broadcast){setNotice("Waiting for Diana’s controller status.");return;}
     if(!broadcast.controller_online){setNotice("Diana controller is offline. Start the stream and finish its one-time setup first.");return;}
-    if(manual&&selected.length!==productLimit){setNotice("Choose the products required for this format.");return;}
+    if(selected.length!==productLimit){setNotice("Choose a featured product.");return;}
     const scheduled=scheduledAt?new Date(scheduledAt):null;
-    if(scripted&&scheduled&&(!Number.isFinite(scheduled.getTime())||scheduled.getTime()<=Date.now())){
+    if(scheduled&&(!Number.isFinite(scheduled.getTime())||scheduled.getTime()<=Date.now())){
       setNotice("Choose a future start time or leave it blank.");return;
     }
     setBusy(true);setNotice("");setShowId(null);setRetryShowId(null);
@@ -203,8 +185,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       const headers={"Content-Type":"application/json","X-Admin-Key":adminKey};
       const create=await fetch("/api/admin/odd-tv/show",{
         method:"POST",headers,
-        body:JSON.stringify(scripted?{market,product_ids:selected,script,scheduled_at:scheduled?.toISOString()??null,duration_minutes:totalMinutes,adaptive_qna:true}
-          :manual?{market,product_ids:selected}:{market}),
+        body:JSON.stringify({market,product_ids:selected,script,scheduled_at:scheduled?.toISOString()??null,duration_minutes:totalMinutes}),
       });
       const draft=await create.json().catch(()=>({}));
       if(!create.ok)throw new Error(draft.error||"Could not create the ODD Live show.");
@@ -217,8 +198,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       if(!start.ok)throw new Error(result.error||"Show was created but could not be started.");
       setRetryShowId(null);
       try{window.sessionStorage.removeItem("odd-live-pending-show");}catch{}
-      setNotice(scripted?"Show submitted. Check the status above for its progress."
-        :"Preparing the live host. The show goes on air when the opening is ready.");
+      setNotice("Show submitted. Check the status above for its progress.");
       await refreshBroadcast();
     }catch(error){
       if(createdShowId!==null&&error instanceof Error&&error.message==="DIANA_CONTROLLER_OFFLINE"){
@@ -257,7 +237,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
 
   const selectedProducts=selected.map(id=>products.find(product=>product.id===id)).filter((product):product is CatalogProduct=>Boolean(product));
   function addProduct(id:number){setSelected(current=>current.includes(id)||current.length>=productLimit?current:[...current,id]);}
-  function removeProduct(id:number){setSelected(current=>current.filter(value=>value!==id));if(scripted)setScript("");}
+  function removeProduct(id:number){setSelected(current=>current.filter(value=>value!==id));setScript("");}
 
   return (
     <section className="mt-6 rounded-card border border-border bg-surface p-6 sm:p-8">
@@ -289,8 +269,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           :"Diana could not render the presentation. Stop the stream before retrying.")
           :broadcast.show.phase==="rendering"?"Rendering the presentation on Diana"
           :broadcast.show.phase==="scheduled"?`Scheduled for ${new Date(broadcast.show.start_at).toLocaleString()}`
-          :broadcast.show.phase==="questions"?"Live Q&A":"Presentation on air"}
-        {broadcast.show.qna_start_at&&!broadcast.show.question_minutes?` · Q&A ${new Date(broadcast.show.qna_start_at).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}`:""}
+          :"Presentation on air"}
         </p>
         {(broadcast.show.phase==="rendering"||broadcast.show.phase==="error")&&broadcast.show.scheduled_at?<p className="mt-1 text-xs text-fg-muted">
           Requested start {new Date(broadcast.show.scheduled_at).toLocaleString()}
@@ -300,22 +279,8 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap">{broadcast.show.script}</p>
         </details>:null}
       </section>:null}
-      {broadcast?.show?.question_minutes?<section aria-label="On-air questions" className="mt-3 rounded-xl border border-border p-4">
-        <h3 className="text-sm font-semibold">On-air questions</h3>
-        {broadcast.show.questions?.length?<ul className="mt-2 space-y-2">{broadcast.show.questions.map(question=>
-          <li key={question.id} className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="flex-1">{question.text}</span>
-            {question.voice_priority>=0?<button type="button" disabled={controlBusy||question.voice_priority===1} onClick={()=>void controlQuestion(question.id,"next")} className="rounded-full border border-border px-3 py-1">{question.voice_priority===1?"Up next":"Prioritize"}</button>:null}
-            <button type="button" disabled={controlBusy} onClick={()=>void controlQuestion(question.id,question.voice_priority<0?"restore":"skip")} className="rounded-full border border-border px-3 py-1">{question.voice_priority<0?"Restore":"Skip"}</button>
-          </li>)}</ul>:<p className="mt-2 text-sm text-fg-muted">No product questions in the queue.</p>}
-      </section>:null}
       {broadcast?.show?<h3 className="mt-5 text-sm font-semibold">Plan another show</h3>:null}
       <div className="mt-4 flex flex-wrap items-end gap-3">
-        <label className="block"><span className="text-xs font-semibold uppercase tracking-[0.1em] text-fg-subtle">Show format</span>
-          <select disabled={busy||generating} value={scripted?"scripted":"live"} onChange={event=>{setScripted(event.target.value==="scripted");setSelected([]);setScript("");}} className="mt-1 block h-10 rounded-full border border-border bg-surface-2 px-4 text-sm text-fg">
-            <option value="scripted">Scripted presentation + live Q&A</option><option value="live">Two-product live narration</option>
-          </select>
-        </label>
         <label className="block"><span className="text-xs font-semibold uppercase tracking-[0.1em] text-fg-subtle">Market</span>
           <select disabled={busy||generating} value={market} onChange={event=>{setMarket(event.target.value);setSelected([]);setScript("");}} className="mt-1 block h-10 rounded-full border border-border bg-surface-2 px-4 text-sm text-fg">
             <option value="us">United States</option><option value="ca">Canada</option><option value="uk">United Kingdom</option><option value="de">Germany</option><option value="fr">France</option>
@@ -334,14 +299,16 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
         </div>;})}
         {matches.length===0?<p role="status" className="p-4 text-sm text-fg-muted">{productSearchBusy?"Searching products…":productSearchError|| (query.trim().length<2?"Enter at least 2 characters to search.":"No published products match in this market.")}</p>:null}
       </div>:null}
-      <div className="mt-4 grid gap-3 md:grid-cols-2">
-        {(scripted?[0]:[0,1]).map(index=>{const product=selectedProducts[index];return <div key={index} className="rounded-xl border border-border bg-surface-2 p-4">
-          <p className="text-xs font-bold uppercase tracking-wider text-fg-subtle">{scripted?"Featured product":`Product ${index+1} · minutes ${index===0?"00–30":"30–60"}`}</p>
-          {product?<><div className="mt-2 flex items-center gap-3">{product.image_url?<img src={product.image_url} alt="" className="h-12 w-12 rounded-lg bg-white object-contain"/>:null}<p className="min-w-0 flex-1 text-sm font-semibold">{product.title}</p><button type="button" disabled={busy||generating} onClick={()=>removeProduct(product.id)} className="text-xs underline">Remove</button></div>
-          </>:<p className="mt-3 text-sm text-fg-muted">Search above and add a product here.</p>}
-        </div>;})}
+      <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+        <p className="text-xs font-bold uppercase tracking-wider text-fg-subtle">Featured product</p>
+        {selectedProducts.map(product=><div key={product.id} className="mt-2 flex items-center gap-3">
+          {product.image_url?<img src={product.image_url} alt="" className="h-12 w-12 rounded-lg bg-white object-contain"/>:null}
+          <p className="min-w-0 flex-1 text-sm font-semibold">{product.title}</p>
+          <button type="button" disabled={busy||generating} onClick={()=>removeProduct(product.id)} className="text-xs underline">Remove</button>
+        </div>)}
+        {!selectedProducts.length?<p className="mt-3 text-sm text-fg-muted">Search above and add a product here.</p>:null}
       </div>
-      {scripted?<div className="mt-4 space-y-3 rounded-xl border border-border p-4">
+      <div className="mt-4 space-y-3 rounded-xl border border-border p-4">
         <div className="flex flex-wrap items-end gap-3">
           <label className="block"><span className="text-sm font-semibold">Start time (local)</span>
             <input type="datetime-local" value={scheduledAt} disabled={busy} onChange={event=>setScheduledAt(event.target.value)} className="mt-1 block rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"/>
@@ -349,7 +316,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <label className="block"><span className="text-sm font-semibold">Total show length (min)</span>
             <input type="number" min={MIN_SHOW_MINUTES} max={MAX_SHOW_MINUTES} step={1} value={duration} disabled={busy||generating} onChange={event=>setDuration(event.target.value)} className="mt-1 block w-32 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"/>
           </label>
-          <span className="text-sm text-fg-muted">{validDuration?(questionMinutes.length?`On-air Q&A at minutes ${questionMinutes.join(", ")}. Chat opens at showtime.`:"Chat answers questions during the show."):`Choose ${MIN_SHOW_MINUTES}–${MAX_SHOW_MINUTES} minutes.`}</span>
+          {!validDuration?<span className="text-sm text-fg-muted">Choose {MIN_SHOW_MINUTES}–{MAX_SHOW_MINUTES} minutes.</span>:null}
         </div>
         <div className="flex items-center justify-between gap-3">
           <label htmlFor="odd-tv-script" className="text-sm font-semibold">Chloe’s script</label>
@@ -357,9 +324,9 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
         </div>
         <textarea id="odd-tv-script" rows={8} maxLength={24000} disabled={busy||generating} value={script} onChange={event=>setScript(event.target.value)} className="w-full rounded-lg border border-border bg-surface-2 p-3 text-sm" placeholder="Generate a draft or paste your own script."/>
         <p className="text-xs text-fg-muted">{scriptWords} words{validDuration?` · aim for about ${targetWords}`:""}</p>
-      </div>:null}
+      </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button type="button" disabled={busy||generating||selected.length!==productLimit||(scripted&&(!validDuration||script.trim().length<20))||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch(true)} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scripted?(scheduledAt?"Schedule show":"Prepare and start show"):"Save products and start"}</button>
+        <button type="button" disabled={busy||generating||selected.length!==productLimit||!validDuration||script.trim().length<20||retryShowId!==null||Boolean(broadcast?.show)} onClick={()=>void launch()} className="rounded-full bg-lime px-5 py-2.5 text-sm font-bold text-ink disabled:opacity-50">{busy?"Preparing show…":retryShowId!==null?"Show "+retryShowId+" saved":scheduledAt?"Schedule show":"Prepare and start show"}</button>
         {retryShowId!==null?<button type="button" disabled={busy} onClick={()=>void retryStart(retryShowId)} className="rounded-full border border-border px-4 py-2.5 text-sm font-semibold text-fg disabled:opacity-50">Retry Show {retryShowId}</button>:null}
         <span className="text-sm text-fg-muted">{selected.length}/{productLimit} products selected</span>
       </div>

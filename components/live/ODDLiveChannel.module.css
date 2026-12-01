@@ -28,9 +28,7 @@
 .stageLabel { font-size:11px; font-weight:800; letter-spacing:1.5px; }
 .stageLabel strong { margin-left:4px; color:var(--lime); }
 .controls { display:flex; gap:6px; pointer-events:auto; }
-.controls button,.closeChat { display:grid; place-items:center; width:36px; height:36px; border:1px solid #ffffff36; border-radius:10px; color:white; background:#181818c9; cursor:pointer; transition:background .15s,color .15s; }
 .controls button:hover { color:var(--ink); background:var(--lime); }
-.controls button:focus-visible,.shopButton:focus-visible,.questionForm button:focus-visible,.closeChat:focus-visible { outline:3px solid var(--lime-deep); outline-offset:3px; }
 .sidebar { position:absolute; top:0; right:0; bottom:0; width:320px; overflow-y:auto; display:flex; min-width:0; flex-direction:column; border-left:1px solid var(--border); background:var(--surface); }
 .productSection { padding:20px; }
 .sectionLabel { display:flex; align-items:center; gap:6px; margin-bottom:14px; color:var(--fg-muted); font-size:9px; font-weight:800; letter-spacing:1.1px; }
@@ -48,36 +46,10 @@
 .emptyProduct>svg { width:32px; height:32px; color:var(--fg-muted); }
 .emptyProduct h3 { margin:12px 0 6px; font-size:16px; }
 .emptyProduct p { margin:0; font-size:12px; color:var(--fg-muted); line-height:1.6; }
-.chat { display:flex; flex:1; min-height:200px; flex-direction:column; padding:18px 20px; border-top:1px solid var(--border); }
-.chatHeading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-.chatHeading>svg { color:var(--fg-muted); }
-.chatHeading h3 { margin:0; font-size:14px; font-weight:800; letter-spacing:-.3px; }
-.chatHeading h3 span { margin-left:5px; padding:3px 5px; border-radius:4px; background:var(--bg); color:var(--fg-muted); font-size:8px; letter-spacing:.5px; }
-.chatHeading p { margin:5px 0 0; font-size:10px; color:var(--fg-subtle); }
-.messages { flex:1; min-height:65px; max-height:180px; overflow-y:auto; margin:16px 0; }
-.emptyChat { padding:8px 0; }
-.emptyChat p { margin:0 0 4px; font-size:12px; font-weight:600; }
-.emptyChat span { font-size:11px; color:var(--fg-muted); line-height:1.6; }
-.message { display:flex; align-items:flex-start; gap:8px; margin:0 0 12px; font-size:12px; }
-.avatar { display:grid; place-items:center; flex-shrink:0; width:26px; height:26px; border-radius:50%; background:var(--bg); color:var(--fg-muted); font-size:10px; font-weight:700; }
-.message>div { min-width:0; }
-.message p { margin:0; overflow-wrap:anywhere; line-height:1.6; }
-.message strong { font-size:10px; }
-.message p span { margin-left:6px; color:var(--fg-subtle); font-size:9px; }
-.questionForm { display:flex; align-items:center; gap:6px; padding:5px; border:1px solid var(--border-strong); border-radius:12px; background:var(--bg); }
-.questionForm:focus-within { border-color:var(--lime-deep); outline:2px solid var(--lime); outline-offset:1px; }
-.questionForm input { flex:1; width:0; min-width:0; padding:7px 4px 7px 7px; border:0; outline:none; background:transparent; color:var(--fg); font:inherit; font-size:12px; }
-.questionForm input::placeholder { color:var(--fg-subtle); }
-.questionForm button { display:grid; place-items:center; flex-shrink:0; width:34px; height:34px; border:0; border-radius:8px; background:var(--lime); color:var(--ink); cursor:pointer; }
-.questionForm button:disabled { background:var(--border); color:var(--fg-subtle); cursor:default; }
-.notice { margin:9px 0 0; color:var(--fg-muted); font-size:11px; line-height:1.5; }
-.closeChat { width:28px; height:28px; background:var(--bg); color:var(--fg); border-color:var(--border); }
 .mini { position:fixed; bottom:16px; right:16px; z-index:80; max-width:360px; width:calc(100vw - 32px); padding:0; }
 .mini .shell { border-radius:18px; box-shadow:var(--shadow-lift); }
 .compact { padding-right:0; }
 .compact .stage { min-height:0; aspect-ratio:16/9; }
-.compact .sidebar { position:static; width:auto; max-height:260px; border-left:0; }
-.compact .chat { min-height:220px; }
 .compact .viewers span { display:none; }
 .fullscreen { position:fixed; inset:0; z-index:100; max-width:none; height:100dvh; margin:0; padding:0; overflow:auto; background:var(--surface); }
 .fullscreen .shell { min-height:100%; border:0; border-radius:0; }
@@ -88,15 +60,10 @@
   .productImage { float:left; width:90px; height:90px; margin:0 12px 10px 0; padding:8px; }
   .productTitle { font-size:14px; }
   .shopButton { clear:both; }
-  .chat { min-height:180px; }
-  .messages { min-height:40px; margin:12px 0; }
 }
 @media (max-width:1100px) {
   .experience { padding-right:0; }
-  .sidebar { position:static; display:grid; grid-template-columns:1fr 1fr; width:auto; overflow:visible; border-left:0; border-top:1px solid var(--border); }
-  .chat { border-top:0; border-left:1px solid var(--border); }
-  .compact .sidebar { display:flex; }
-  .compact .chat { border-left:0; border-top:1px solid var(--border); }
+  .sidebar { position:static; display:block; width:auto; overflow:visible; border-left:0; border-top:1px solid var(--border); }
 }
 @media (max-width:760px) {
   .channel { max-width:none; padding:16px 12px 0; }
@@ -113,12 +80,8 @@
   .price { margin-top:5px; font-size:22px; }
   .shopButton { clear:both; margin-top:14px; }
   .shopNote { clear:both; }
-  .chat { min-height:225px; padding:18px; border-left:0; border-top:1px solid var(--border); }
-  .messages { max-height:220px; }
-  .questionForm input { font-size:16px; }
   .mini { padding:0; }
   .mini { max-width:360px; }
-  .mini .questionForm input { font-size:16px; }
   .fullscreen { padding:0; }
   .fullscreen .experience { width:100%; }
   .fullscreen .stage { aspect-ratio:16/9; }

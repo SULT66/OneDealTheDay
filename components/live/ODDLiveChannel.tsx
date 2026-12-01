@@ -12,7 +12,6 @@ import styles from "./ODDLiveChannel.module.css";
 export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string}) {
   const [compact,setCompact]=useState(false);
   const [expanded,setExpanded]=useState(false);
-  const [chatOpen,setChatOpen]=useState(false);
   const [fullscreen,setFullscreen]=useState(false);
   const stageRef=useRef<HTMLElement|null>(null);
 
@@ -40,7 +39,6 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
   function toggleCompact(){
     if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{});
     setCompact(value=>!value);
-    setChatOpen(false);
   }
 
   return (
@@ -58,13 +56,11 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
               <h2>Live Drop</h2>
             </div>
           </div>
-          <p className={styles.headerNote}>Discover it. Ask about it. Make it yours.</p>
+          <p className={styles.headerNote}>Discover today’s featured product.</p>
         </header>:null}
         <ODDLiveTvExperience
           market={market}
           compact={compact&&!fullscreen}
-          chatOpen={chatOpen}
-          onChatToggle={()=>setChatOpen(value=>!value)}
           onFullscreen={()=>void toggleFullscreen()}
           onSizeToggle={()=>setExpanded(value=>!value)}
           onCompactToggle={toggleCompact}
