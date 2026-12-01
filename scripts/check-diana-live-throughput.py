@@ -352,11 +352,14 @@ def write_preview_audio(samples, destination, fps):
 @contextmanager
 def browser_preview(audio, fps, port):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from queue import Empty, Full, Queue
     from threading import Condition, Thread
 
     encoder = None
     geometry = None
     reader = None
+    audio_writer = None
+    audio_queue = Queue(maxsize=fps * 2)
     changed = Condition()
     video = bytearray()
     finished = False
@@ -413,28 +416,69 @@ def browser_preview(audio, fps, port):
                 finished = True
                 changed.notify_all()
 
+    def write_audio(fd):
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                while (chunk := audio_queue.get()) is not None:
+                    stream.write(chunk)
+        except OSError as error:
+            errors.append(error)
+
+    def queue_audio(chunk):
+        while encoder.poll() is None and not errors:
+            try:
+                audio_queue.put(chunk, timeout=0.25)
+                return
+            except Full:
+                continue
+        raise RuntimeError("Preview audio pipe failed.") from (errors[0] if errors else None)
+
     server = ThreadingHTTPServer(("127.0.0.1", port), PreviewHandler)
     server_thread = Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
 
-    def send(width, height, pixels):
-        nonlocal encoder, geometry, reader
+    def send(width, height, pixels, pcm=None):
+        nonlocal encoder, geometry, reader, audio_writer
+        if audio is None and (pcm is None or len(pcm) != (48000 // fps) * 2):
+            raise ValueError("Preview needs one matching audio slice per frame.")
         if encoder is None:
             geometry = (width, height)
-            encoder = subprocess.Popen([
+            audio_input = ["-i", str(audio)]
+            read_fd = write_fd = None
+            if audio is None:
+                read_fd, write_fd = os.pipe()
+                audio_input = ["-thread_queue_size", "32", "-probesize", "32", "-analyzeduration", "0",
+                               "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", f"pipe:{read_fd}"]
+            command = [
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
+                "-thread_queue_size", "16", "-probesize", "32", "-analyzeduration", "0",
                 "-readrate", "1", "-f", "rawvideo", "-pixel_format", "bgr24",
                 "-video_size", f"{width}x{height}", "-framerate", str(fps), "-i", "pipe:0",
-                "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
+                *audio_input, "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-threads", "4",
                 "-pix_fmt", "yuv420p", "-g", str(fps), "-lag-in-frames", "0", "-b:v", "4M",
                 "-c:a", "libopus", "-f", "webm", "-live", "1", "-flush_packets", "1",
                 "pipe:1",
-            ], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            ]
+            try:
+                encoder = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           pass_fds=() if read_fd is None else (read_fd,))
+            except OSError:
+                if write_fd is not None:
+                    os.close(write_fd)
+                raise
+            finally:
+                if read_fd is not None:
+                    os.close(read_fd)
+            if write_fd is not None:
+                audio_writer = Thread(target=write_audio, args=(write_fd,), daemon=True)
+                audio_writer.start()
             reader = Thread(target=read_output, daemon=True)
             reader.start()
         if (width, height) != geometry:
             raise ValueError("Preview frame dimensions changed.")
+        if audio is None:
+            queue_audio(pcm)
         encoder.stdin.write(pixels)
 
     try:
@@ -442,6 +486,8 @@ def browser_preview(audio, fps, port):
         yield send
         if encoder is None:
             raise RuntimeError("Preview encoder received no frames.")
+        if audio_writer is not None:
+            queue_audio(None)
         encoder.stdin.close()
         if encoder.wait(timeout=20) != 0:
             raise RuntimeError("Preview encoder failed.") from (errors[0] if errors else None)
@@ -454,6 +500,14 @@ def browser_preview(audio, fps, port):
         if encoder is not None and encoder.poll() is None:
             encoder.kill()
             encoder.wait()
+        if audio_writer is not None and audio_writer.is_alive():
+            try:
+                while True:
+                    audio_queue.get_nowait()
+            except Empty:
+                pass
+            audio_queue.put_nowait(None)
+            audio_writer.join(timeout=1)
         if encoder is not None and not encoder.stdin.closed:
             try:
                 encoder.stdin.close()
@@ -466,7 +520,58 @@ def browser_preview(audio, fps, port):
         server.server_close()
 
 
+def preview_with_timer(listener, queue_path, process, samples, fps, port, work, synthesize):
+    from concurrent.futures import ThreadPoolExecutor
+    from math import ceil
+
+    frame_samples = 48000 // fps
+    audio_seconds = sum(wav_duration(sample) for sample in samples)
+    timer_wav = work / "live-timer.wav"
+    timer = None
+    timer_inserted = False
+    show_started = None
+
+    def render(path, label, send):
+        with wave.open(str(path), "rb") as audio:
+            if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 48000):
+                raise ValueError("Preview requires mono 48 kHz PCM16 speech.")
+            count = ceil(audio.getnframes() / frame_samples)
+            sent = 0
+
+            def push(width, height, pixels):
+                nonlocal sent, show_started
+                if show_started is None:
+                    show_started = time.monotonic()
+                if sent < count:
+                    pcm = audio.readframes(frame_samples).ljust(frame_samples * 2, b"\0")
+                    send(width, height, pixels, pcm)
+                    sent += 1
+
+            probe(listener, queue_path, process, path, fps, label, on_frame=push)
+            if sent != count:
+                raise ValueError(f"{label} has {sent} frames; expected {count}.")
+
+    with ThreadPoolExecutor(max_workers=1) as executor, browser_preview(None, fps, port) as send:
+        for index, sample in enumerate(samples, start=1):
+            render(sample, f"preview_{index}", send)
+            if index == 1:
+                deadline = show_started + audio_seconds
+                seconds = max(5, round((deadline - time.monotonic()) / 5) * 5)
+                text = f"We have about {seconds} seconds left in this preview. Let's keep going."
+                timer = executor.submit(synthesize, text, timer_wav)
+                print(f"RAW_LIVE_TIMER_REQUEST seconds_remaining_estimate={seconds}", flush=True)
+            if index >= 2 and index < len(samples) and not timer_inserted and timer.done():
+                timer.result()
+                print(f"RAW_LIVE_TIMER_INSERTED after_phrase={index} "
+                      f"elapsed_s={time.monotonic() - show_started:.2f}", flush=True)
+                render(timer_wav, "preview_live_timer", send)
+                timer_inserted = True
+        if not timer_inserted:
+            raise RuntimeError("The timer reply was not ready before the final narration phrase.")
+
+
 def main():
+    import runpy
     import yaml
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -496,6 +601,10 @@ def main():
                         help="Decode the next GPU batch while blending and sending the current one.")
     parser.add_argument("--preview-port", type=int,
                         help="Play the sequence as live WebM on localhost without saving a video.")
+    parser.add_argument("--preview-timer", action="store_true",
+                        help="Synthesize and insert a countdown while the private preview runs.")
+    parser.add_argument("--preview-script", type=Path,
+                        help="Read a private draft with one narration paragraph per line.")
     options = parser.parse_args()
     if options.tensorrt_vae_only and not options.tensorrt:
         parser.error("--tensorrt-vae-only requires --tensorrt.")
@@ -509,6 +618,10 @@ def main():
     if options.preview_port is not None and (
             not options.sequence or not 1024 <= options.preview_port <= 65535 or options.max_buffer is not None):
         parser.error("--preview-port requires --sequence, a port from 1024 to 65535, and no --max-buffer.")
+    if options.preview_timer and (options.preview_port is None or options.sequence < 3 or options.fixed_seconds):
+        parser.error("--preview-timer needs --preview-port and at least three unpadded phrases.")
+    if options.preview_script and (not options.preview_timer or options.audio):
+        parser.error("--preview-script requires --preview-timer and cannot use --audio.")
     if options.tensorrt:
         if not options.pad_final_batch:
             parser.error("--tensorrt requires --pad-final-batch to keep the engine inputs the same shape.")
@@ -517,10 +630,13 @@ def main():
             print(f"RAW_TENSORRT_UNAVAILABLE python={sys.version.split()[0]} "
                   f"torch={torch.__version__} cuda={torch.version.cuda}", flush=True)
             raise SystemExit("Torch-TensorRT is missing from this environment.")
-    samples = select_audio(options.sequence, options.fixed_seconds or 18) if options.sequence else []
-    audio = options.audio.expanduser().resolve(strict=True) if options.audio else (samples or select_audio())[0]
-    if not 4 <= wav_duration(audio) <= 18:
-        parser.error("Choose a speech WAV between 4 and 18 seconds.")
+    samples = (select_audio(options.sequence, options.fixed_seconds or 18)
+               if options.sequence and not options.preview_script else [])
+    audio = None
+    if not options.preview_script:
+        audio = options.audio.expanduser().resolve(strict=True) if options.audio else (samples or select_audio())[0]
+        if not 4 <= wav_duration(audio) <= 18:
+            parser.error("Choose a speech WAV between 4 and 18 seconds.")
     busy = subprocess.run(["pgrep", "-f", r"[o]dd_live_stream(\.py)?([[:space:]]|$).*--daemon"],
                           stdout=subprocess.DEVNULL, check=False)
     if busy.returncode != 1:
@@ -539,6 +655,20 @@ def main():
         raise ValueError("Diana's warmed avatar cache is missing files.")
     with TemporaryDirectory(prefix="odd-live-probe-") as root:
         work = Path(root)
+        if options.preview_timer:
+            speech_worker = runpy.run_path(str(ROOT / "gpu-worker" / "odd_live_host_worker.py"))
+            speech_worker["load_speech_config"]()
+            synthesize = speech_worker["synthesize_azure"]
+        if options.preview_script:
+            lines = [line.strip() for line in options.preview_script.read_text(encoding="utf-8").splitlines()
+                     if line.strip()]
+            if len(lines) != options.sequence or any(len(line) > 350 for line in lines):
+                parser.error("Draft must have one narration line per phrase, each no longer than 350 characters.")
+            for index, line in enumerate(lines, start=1):
+                sample = work / f"narration-{index}.wav"
+                synthesize(line, sample)
+                samples.append(sample)
+            audio = samples[0]
         if options.fixed_seconds is not None:
             samples = [pad_audio(sample, work / f"fixed-{index}.wav", options.fixed_seconds)
                        for index, sample in enumerate(samples)]
@@ -563,6 +693,8 @@ def main():
                    ODD_PRIVATE_VAE_FP32=str(int(options.vae_fp32)),
                    ODD_PRIVATE_UNET_FP32=str(int(options.unet_fp32)),
                    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
+        if options.preview_timer:
+            env.pop("AZURE_SPEECH_KEY", None)
         command = [sys.executable, "-u", str(raw_renderer), "--inference_config", str(private_config),
                    "--unet_model_path", "models/musetalkV15/unet.pth", "--unet_config", "models/musetalkV15/musetalk.json",
                    "--version", "v15", "--fps", str(options.fps), "--batch_size", "8",
@@ -577,7 +709,10 @@ def main():
                 probe(listener, queue_path, process, audio, options.fps, "cold",
                       cold_timeout=900 if options.tensorrt else 180)
                 probe(listener, queue_path, process, audio, options.fps, "warm")
-                if options.preview_port is not None:
+                if options.preview_timer:
+                    preview_with_timer(listener, queue_path, process, samples, options.fps,
+                                       options.preview_port, work, synthesize)
+                elif options.preview_port is not None:
                     preview_audio = work / "preview.wav"
                     counts = write_preview_audio(samples, preview_audio, options.fps)
                     with browser_preview(preview_audio, options.fps, options.preview_port) as send:
