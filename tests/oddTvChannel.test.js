@@ -191,3 +191,31 @@ test("adaptive shows open chat at showtime and size the question windows to the 
  assert.equal(tv.adaptiveQuestions(db,id,true)[0].id,question);
  db.close();
 });
+
+test("prepared video stays private until the operator releases it",()=>{
+ const db=setup();
+ const id=tv.createShow(db,{productIds:[1],scriptText:"The presenter introduces the featured product.",
+   scriptTarget:5,presentationOnly:true,manualStart:true,now:time});
+ tv.startShow(db,id,{now:time});
+ const job=tv.workerShow(db,"us",time).show;
+ assert.throws(()=>tv.releasePreparedShow(db,id,null,time),/SHOW_NOT_READY/);
+ assert.throws(()=>tv.prepareScriptedShow(db,job,300000,time),/SHOW_AWAITING_RELEASE/);
+ assert.equal(tv.publicChannelStatus(db,"us",time),null);
+ tv.holdPreparedShow(db,job,300000,time);
+ const tomorrow=time+24*60*60000;
+ assert.equal(tv.workerShow(db,"us",tomorrow),null);
+ assert.equal(tv.publicChannelStatus(db,"us",tomorrow),null);
+ assert.equal(tv.publicShow(db,"us",tomorrow),null);
+
+ const delivery=new Date(tomorrow+30*60000).toISOString();
+ tv.releasePreparedShow(db,id,delivery,tomorrow);
+ const released=tv.workerShow(db,"us",tomorrow).show;
+ assert.equal(released.prepared_duration_ms,300000);
+ assert.equal(released.manual_start,0);
+ assert.throws(()=>tv.releasePreparedShow(db,id,null,tomorrow),/SHOW_NOT_READY/);
+ const timing=tv.prepareScriptedShow(db,released,300000,tomorrow);
+ assert.equal(timing.start_at,delivery);
+ assert.equal(Date.parse(timing.end_at)-Date.parse(delivery),300000);
+ assert.deepEqual(tv.publicChannelStatus(db,"us",tomorrow),{state:"scheduled",start_at:delivery});
+ db.close();
+});

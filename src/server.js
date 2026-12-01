@@ -4196,7 +4196,7 @@ app.post("/api/admin/odd-tv/show",admin,(req,res)=>{
   try{
     const id=oddTv.createShow(db,{market:marketCode,productIds:req.body?.product_ids,
       scriptText:req.body?.script??null,scheduledAt:req.body?.scheduled_at??null,
-      scriptTarget:req.body?.duration_minutes??null,presentationOnly:true,now:Date.now()});
+      scriptTarget:req.body?.duration_minutes??null,presentationOnly:true,manualStart:req.body?.manual_start===true,now:Date.now()});
     return res.status(201).json({show_id:id,state:"draft"});
   }catch(error){return res.status(400).json({error:error.message});}
 });
@@ -4219,6 +4219,18 @@ app.post("/api/admin/odd-tv/show/:id/start",admin,(req,res)=>{
     const state=oddTv.startShow(db,Number(req.params.id),{now:Date.now(),presentationOnly:true});
     const broadcast=oddTv.setBroadcastDesired(db,"running",Date.now());
     return res.json({...state,broadcast});
+  }catch(error){return res.status(409).json({error:error.message});}
+});
+app.post("/api/admin/odd-tv/show/:id/release",admin,(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(!oddTvEnabled)return res.status(503).json({error:"ODD TV disabled."});
+  const now=Date.now();
+  if(!oddTv.getBroadcastControl(db,now).controller_online)
+    return res.status(409).json({error:"DIANA_CONTROLLER_OFFLINE"});
+  try{
+    oddTv.releasePreparedShow(db,Number(req.params.id),req.body?.scheduled_at??null,now);
+    oddTv.setBroadcastDesired(db,"running",now);
+    return res.json({ok:true});
   }catch(error){return res.status(409).json({error:error.message});}
 });
 app.post("/api/admin/odd-tv/show/:id/stop",admin,(req,res)=>{
@@ -4244,7 +4256,7 @@ app.get("/api/admin/odd-tv/broadcast/status",admin,(req,res)=>{
   res.set("Cache-Control","no-store");
   if(!oddTvEnabled)return res.status(503).json({error:"ODD TV disabled."});
   const now=Date.now();
-  const show=db.prepare("SELECT id,market,product_ids,script_text,script_error,script_measured_ms,script_target_minutes,adaptive_qna,presentation_only,scheduled_at,start_at,qna_start_at,end_at FROM odd_tv_shows WHERE status='live' AND end_at>? ORDER BY id DESC LIMIT 1")
+  const show=db.prepare("SELECT id,market,product_ids,script_text,script_error,script_measured_ms,script_target_minutes,adaptive_qna,presentation_only,scheduled_at,start_at,qna_start_at,end_at,manual_start,prepared_duration_ms FROM odd_tv_shows WHERE status='live' AND (end_at>? OR end_at IS NULL) ORDER BY id DESC LIMIT 1")
     .get(new Date(now).toISOString());
   return res.json({...oddTv.getBroadcastControl(db,now),show:show?{
     id:show.id,start_at:show.start_at,end_at:show.end_at,
@@ -4257,7 +4269,8 @@ app.get("/api/admin/odd-tv/broadcast/status",admin,(req,res)=>{
     error:show.script_error||null,
     measured_seconds:show.script_measured_ms?Math.round(show.script_measured_ms/1000):null,
     presentation_seconds:oddTv.presentationTargetMs(show)/1000||null,
-    phase:show.script_error?"error":show.script_text&&!show.qna_start_at?"rendering":now<Date.parse(show.start_at)?"scheduled":"live",
+    phase:show.script_error?"error":show.manual_start&&show.prepared_duration_ms?"ready":
+      show.script_text&&!show.qna_start_at?(show.prepared_duration_ms?"starting":"rendering"):now<Date.parse(show.start_at)?"scheduled":"live",
   }:null});
 });
 app.post("/api/odd-tv/worker/start",oddWorkerAuth,(req,res)=>{
@@ -4273,10 +4286,10 @@ app.post("/api/odd-tv/worker/control",oddWorkerAuth,(req,res)=>{
     "UPDATE odd_tv_shows SET status='ended' WHERE status='live' AND (pilot_mode=1 OR script_text IS NOT NULL) AND end_at<=?"
   ).run(nowIso);
   if(ended.changes){
-    const active=db.prepare("SELECT id FROM odd_tv_shows WHERE status='live' AND end_at>? LIMIT 1").get(nowIso);
+    const active=db.prepare("SELECT id FROM odd_tv_shows WHERE status='live' AND (end_at>? OR end_at IS NULL) LIMIT 1").get(nowIso);
     if(!active)oddTv.setBroadcastDesired(db,"stopped",now);
   }
-  const active=db.prepare("SELECT id FROM odd_tv_shows WHERE status='live' AND end_at>? ORDER BY id DESC LIMIT 1").get(nowIso);
+  const active=db.prepare("SELECT id FROM odd_tv_shows WHERE status='live' AND (end_at>? OR end_at IS NULL) ORDER BY id DESC LIMIT 1").get(nowIso);
   return res.json({...oddTv.getBroadcastControl(db,now),show_id:active?.id??null});
 });
 app.post("/api/odd-tv/worker/heartbeat",oddWorkerAuth,(req,res)=>{
@@ -4301,7 +4314,9 @@ app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
   }
   if(!workerState)return res.json({kind:"not_live"});
   const {show,opening}=workerState;
-  if(show.script_text&&show.script_target_minutes&&(req.body?.scripted_render_version!==2||(show.adaptive_qna&&req.body?.adaptive_qna_version!==1))){
+  if((show.manual_start&&req.body?.prepare_only_version!==1) ||
+      (show.script_text&&show.script_target_minutes&&
+        (req.body?.scripted_render_version!==2||(show.adaptive_qna&&req.body?.adaptive_qna_version!==1)))){
     if(!show.qna_start_at&&!show.script_error)
       db.prepare("UPDATE odd_tv_shows SET script_error='update_required' WHERE id=?").run(show.id);
     return res.json({kind:"idle"});
@@ -4336,6 +4351,8 @@ app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
     if(show.script_text&&!show.qna_start_at){
       return {kind:"presentation",show_id:show.id,drop_key:key,opening:true,
         presentation_target_ms:oddTv.presentationTargetMs(show),
+        hold_for_release:Boolean(show.manual_start),
+        reuse_prepared_clips:!show.manual_start&&Boolean(show.prepared_duration_ms),
         // The Diana worker treats an empty slot list as one uninterrupted timed script.
         adaptive_slots:show.presentation_only||show.adaptive_qna?[]:null,
         script_text:show.script_text,lease_token:lease.token,lease_expires_at:new Date(lease.expiresAt).toISOString()};
@@ -4385,6 +4402,11 @@ app.post("/api/odd-tv/worker/prepared",oddWorkerAuth,(req,res)=>{
   const show=db.prepare("SELECT * FROM odd_tv_shows WHERE id=? AND status='live'").get(id);
   if(show?.script_text){
     try{
+      if(req.body?.hold_for_release===true){
+        oddTv.holdPreparedShow(db,show,req.body.presentation_duration_ms);
+        oddTvLeases.release(key,token,{keepForAck:true});
+        return res.json({ok:true,held:true});
+      }
       const timing=oddTv.prepareScriptedShow(db,show,req.body?.presentation_duration_ms);
       return res.json({ok:true,play_after:timing.start_at,...timing});
     }catch(error){return res.status(409).json({error:error.message});}
