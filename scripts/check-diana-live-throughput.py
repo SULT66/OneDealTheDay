@@ -43,12 +43,15 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
     import os
     import socket
     import struct
+    import warnings
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wire:
         wire.connect(os.environ["ODD_PRIVATE_FRAME_PROBE"])
         if not getattr(avatar, "_raw_probe_gpu_configured", False):
             channels_last = os.environ.get("ODD_PRIVATE_CHANNELS_LAST") == "1"
             tensorrt = os.environ.get("ODD_PRIVATE_TENSORRT") == "1"
+            if os.environ.get("ODD_PRIVATE_VAE_FP32") == "1":
+                vae.vae.to(dtype=torch.float32)
             if channels_last:
                 unet.model.to(memory_format=torch.channels_last)
                 vae.vae.to(memory_format=torch.channels_last)
@@ -73,7 +76,14 @@ def encode_speech_clip(avatar, audio_path, output_path, fps):
             wire.sendall(struct.pack("!III", width, height, channels))
             wire.sendall(frame.tobytes())
 
-        avatar.inference_stream(audio_path, fps, send_frame)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="invalid value encountered in cast",
+                                    category=RuntimeWarning, module="musetalk[.]models[.]vae$")
+            try:
+                avatar.inference_stream(audio_path, fps, send_frame)
+            except RuntimeWarning as error:
+                print(f"RAW_LIVE_QUALITY_FAILED stage=VAE_PIXELS reason={error}", flush=True)
+                raise
         wire.sendall(struct.pack("!III", 0, 0, 0))
 '''
 
@@ -120,6 +130,13 @@ def instrument_gpu_batches(source, pad_final_batch, channels_last=False, tensorr
         if replacement.count(unet_call) != 1:
             raise ValueError("MuseTalk UNet call changed.")
         replacement = replacement.replace(unet_call, "pred_latents = self._raw_probe_unet(", 1)
+        decode_call = "            recon = vae.decode_latents(pred_latents)"
+        if replacement.count(decode_call) != 1:
+            raise ValueError("MuseTalk VAE call changed.")
+        replacement = replacement.replace(decode_call, """            if not torch.isfinite(pred_latents).all().item():
+                print("RAW_LIVE_QUALITY_FAILED stage=UNET_LATENTS reason=nonfinite", flush=True)
+                raise ValueError("MuseTalk UNet produced nonfinite latents.")
+""" + decode_call, 1)
     if channels_last:
         for variable in ("latent_batch", "pred_latents"):
             conversions = [node for node in batch.body if isinstance(node, ast.Assign)
@@ -451,11 +468,15 @@ def main():
                         help="Test a different GPU memory layout with the same models and numerical precision.")
     parser.add_argument("--tensorrt", action="store_true",
                         help="Compile UNet and the VAE decoder with an installed Torch-TensorRT backend.")
+    parser.add_argument("--vae-fp32", action="store_true",
+                        help="Run the VAE in FP32 during the TensorRT probe.")
     parser.add_argument("--overlap", action="store_true",
                         help="Decode the next GPU batch while blending and sending the current one.")
     parser.add_argument("--preview-port", type=int,
                         help="Play the sequence as live WebM on localhost without saving a video.")
     options = parser.parse_args()
+    if options.vae_fp32 and not options.tensorrt:
+        parser.error("--vae-fp32 requires --tensorrt.")
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
         parser.error("--fixed-seconds needs --sequence, accepts 4–18, and cannot be used with --audio.")
@@ -514,6 +535,7 @@ def main():
         env = dict(os.environ, PYTHONPATH=python_path, ODD_PRIVATE_FRAME_PROBE=str(socket_path),
                    ODD_PRIVATE_CHANNELS_LAST=str(int(options.channels_last)),
                    ODD_PRIVATE_TENSORRT=str(int(options.tensorrt)),
+                   ODD_PRIVATE_VAE_FP32=str(int(options.vae_fp32)),
                    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD="1")
         command = [sys.executable, "-u", str(raw_renderer), "--inference_config", str(private_config),
                    "--unet_model_path", "models/musetalkV15/unet.pth", "--unet_config", "models/musetalkV15/musetalk.json",
