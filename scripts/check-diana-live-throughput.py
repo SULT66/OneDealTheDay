@@ -57,18 +57,31 @@ def wav_duration(path):
         return audio.getnframes() / audio.getframerate()
 
 
-def select_audio(count=1):
+def select_audio(count=1, maximum_seconds=18):
     paths = list(HOST.glob("script-*/part-*/synced.wav")) + list(HOST.glob("turn-*/part-*/speech.wav"))
     selected = []
     for path in sorted(paths, key=lambda item: item.stat().st_mtime, reverse=True):
         try:
-            if 4 <= wav_duration(path) <= 18:
+            if 4 <= wav_duration(path) <= maximum_seconds:
                 selected.append(path)
                 if len(selected) == count:
                     return selected
         except (OSError, EOFError, wave.Error):
             continue
-    raise ValueError(f"Found {len(selected)} recent speech WAVs of 4–18 seconds; need {count}.")
+    raise ValueError(f"Found {len(selected)} recent speech WAVs of 4–{maximum_seconds:g} seconds; need {count}.")
+
+
+def pad_audio(path, destination, seconds):
+    with wave.open(str(path), "rb") as source:
+        params = source.getparams()
+        target = round(seconds * params.framerate)
+        if params.sampwidth != 2 or params.nframes > target:
+            raise ValueError("Fixed-duration probe requires 16-bit PCM and an input that fits.")
+        samples = source.readframes(params.nframes)
+    with wave.open(str(destination), "wb") as output:
+        output.setparams(params)
+        output.writeframes(samples.ljust(target * params.nchannels * params.sampwidth, b"\0"))
+    return destination
 
 
 def read_exact(stream, size):
@@ -160,8 +173,13 @@ def main():
     parser.add_argument("--fps", type=int, choices=(8, 10, 12, 15, 25), default=10)
     parser.add_argument("--sequence", type=int, choices=range(2, 13),
                         help="After warming up, measure consecutive jobs using this many existing speech WAVs.")
+    parser.add_argument("--fixed-seconds", type=float,
+                        help="Pad sequence WAVs to the same length to isolate effects of changing tensor shapes.")
     options = parser.parse_args()
-    samples = select_audio(options.sequence) if options.sequence else []
+    if options.fixed_seconds is not None and (
+            not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
+        parser.error("--fixed-seconds needs --sequence, accepts 4–18, and cannot be used with --audio.")
+    samples = select_audio(options.sequence, options.fixed_seconds or 18) if options.sequence else []
     audio = options.audio.expanduser().resolve(strict=True) if options.audio else (samples or select_audio())[0]
     if not 4 <= wav_duration(audio) <= 18:
         parser.error("Choose a speech WAV between 4 and 18 seconds.")
@@ -183,6 +201,11 @@ def main():
         raise ValueError("Diana's warmed avatar cache is missing files.")
     with TemporaryDirectory(prefix="odd-live-probe-") as root:
         work = Path(root)
+        if options.fixed_seconds is not None:
+            samples = [pad_audio(sample, work / f"fixed-{index}.wav", options.fixed_seconds)
+                       for index, sample in enumerate(samples)]
+            audio = samples[0]
+            print(f"RAW_LIVE_FIXED_INPUT audio_s={options.fixed_seconds:g} phrases={len(samples)}", flush=True)
         private_config = work / "realtime.yaml"
         private_config.write_text(yaml.safe_dump({avatar: dict(settings, preparation=False, audio_clips={})}))
         raw_renderer = work / "raw_renderer.py"
