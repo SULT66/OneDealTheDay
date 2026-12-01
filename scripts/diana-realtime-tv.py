@@ -164,7 +164,7 @@ def await_release(post, base, key, show_id, scripted, process):
         if state.get("desired_state") != "running" or state.get("show_id") != show_id:
             return None
         payload = {"scripted_presentation": True, "scripted_render_version": 2,
-                   "adaptive_qna_version": 1, "prepare_only_version": 1,
+                   "adaptive_qna_version": 1, "prepare_only_version": 1, "realtime_presentation_version": 1,
                    "request_id": os.urandom(12).hex()}
         released = scripted.retry_script_request(
             lambda: post(base, "/api/odd-tv/worker/next", key, payload), "REALTIME_RELEASE_RETRY", show_id)

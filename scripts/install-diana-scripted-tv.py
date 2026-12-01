@@ -742,6 +742,10 @@ def install():
         raise SystemExit("Unexpected Diana TV poll request. No files changed.")
     if 'payload["prepare_only_version"]' not in source:
         source = source.replace(poll_marker, poll_marker + '\n        payload["prepare_only_version"] = 1', 1)
+    if enable_realtime and 'payload["realtime_presentation_version"]' not in source:
+        source = source.replace(poll_marker, poll_marker + '''
+        if Path(__file__).with_name("odd_live_realtime.enabled").is_file():
+            payload["realtime_presentation_version"] = 1''', 1)
     changes = [(module, Path(__file__).read_text()), (renderer, render_source), (program, play_source), (path, source)]
     if enable_realtime:
         runtime_dir = Path(__file__).resolve().parent

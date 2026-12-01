@@ -4338,6 +4338,8 @@ app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
     db.prepare("UPDATE odd_tv_shows SET script_error=NULL WHERE id=?").run(show.id);
   }else if(show.script_error)return res.json({kind:"idle"});
   if(show.script_text&&req.body?.scripted_presentation!==true)return res.json({kind:"idle"});
+  if(req.body?.realtime_presentation_version===1&&show.script_text&&!show.qna_start_at&&
+    Date.parse(show.scheduled_at||"")>now+15*60*1000)return res.json({kind:"idle"});
   const key="tv:"+show.id;
   const requestId=typeof req.body?.request_id==="string"&&/^[a-f0-9]{24}$/.test(req.body.request_id)
     ? req.body.request_id : null;
@@ -4353,7 +4355,8 @@ app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
   if(show.script_text&&show.qna_start_at)return res.json({kind:"idle"});
   const narrationBufferLimit=show.pilot_mode?2:1;
   const narrationIntervalMs=show.pilot_mode?8000:75000;
-  if(oddTvLeases.pendingPresentationCount(key,listing.id)>=narrationBufferLimit||
+  const releasingHeldOpening=opening&&show.script_text&&!show.manual_start&&Boolean(show.prepared_duration_ms);
+  if((!releasingHeldOpening&&oddTvLeases.pendingPresentationCount(key,listing.id)>=narrationBufferLimit)||
     !oddTv.productPresentationDue(db,show.id,listing.id,now,narrationIntervalMs))
     return res.json({kind:"idle"});
   const lease=oddTvLeases.acquire(key,null,{
