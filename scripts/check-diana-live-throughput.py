@@ -153,16 +153,27 @@ def probe(listener, queue_path, process, audio, fps, label):
     return started, metrics
 
 
-def probe_sequence(listener, queue_path, process, audio, fps):
+def probe_sequence(listener, queue_path, process, audio, fps, max_buffer=None):
     origin = time.monotonic()
     audio_elapsed = 0.0
     buffer_seconds = 0.0
+    frames = 0
+    frame_count_ok = True
     for index, sample in enumerate(audio, start=1):
         started, metrics = probe(listener, queue_path, process, sample, fps, f"phrase_{index}")
         buffer_seconds = max(buffer_seconds, started - origin + metrics["minimum_start_buffer_s"] - audio_elapsed)
-        audio_elapsed += wav_duration(sample)
+        duration = wav_duration(sample)
+        audio_elapsed += duration
+        frames += metrics["frames"]
+        frame_count_ok &= metrics["frames"] >= round(duration * fps)
+    wall_seconds = time.monotonic() - origin
     print(f"RAW_LIVE_SEQUENCE fps={fps} phrases={len(audio)} audio_s={audio_elapsed:.2f} "
-          f"wall_s={time.monotonic() - origin:.2f} minimum_start_buffer_s={buffer_seconds:.2f}", flush=True)
+          f"wall_s={wall_seconds:.2f} minimum_start_buffer_s={buffer_seconds:.2f}", flush=True)
+    if max_buffer is not None:
+        passed = frame_count_ok and buffer_seconds <= max_buffer and wall_seconds <= audio_elapsed
+        print(f"RAW_LIVE_TIMING_GATE result={'pass' if passed else 'fail'} "
+              f"target_fps={fps} delivered_frames={frames} frames_on_count={frame_count_ok} "
+              f"max_buffer_s={max_buffer:g} render_to_audio={wall_seconds / audio_elapsed:.3f}", flush=True)
 
 
 def main():
@@ -175,10 +186,14 @@ def main():
                         help="After warming up, measure consecutive jobs using this many existing speech WAVs.")
     parser.add_argument("--fixed-seconds", type=float,
                         help="Pad sequence WAVs to the same length to isolate effects of changing tensor shapes.")
+    parser.add_argument("--max-buffer", type=float,
+                        help="Check sustained sequence speed and frame delivery within this startup buffer in seconds.")
     options = parser.parse_args()
     if options.fixed_seconds is not None and (
             not options.sequence or options.audio or not 4 <= options.fixed_seconds <= 18):
         parser.error("--fixed-seconds needs --sequence, accepts 4–18, and cannot be used with --audio.")
+    if options.max_buffer is not None and (not options.sequence or not 0 < options.max_buffer <= 15):
+        parser.error("--max-buffer needs --sequence and a value greater than zero and at most 15.")
     samples = select_audio(options.sequence, options.fixed_seconds or 18) if options.sequence else []
     audio = options.audio.expanduser().resolve(strict=True) if options.audio else (samples or select_audio())[0]
     if not 4 <= wav_duration(audio) <= 18:
@@ -231,7 +246,7 @@ def main():
                 for label in ("cold", "warm"):
                     probe(listener, queue_path, process, audio, options.fps, label)
                 if samples:
-                    probe_sequence(listener, queue_path, process, samples, options.fps)
+                    probe_sequence(listener, queue_path, process, samples, options.fps, options.max_buffer)
             except (ValueError, OSError, EOFError, RuntimeError) as error:
                 print(f"RAW_LIVE_FAILED {error} log={log_path}", file=sys.stderr)
                 with log_path.open(errors="replace") as output:
