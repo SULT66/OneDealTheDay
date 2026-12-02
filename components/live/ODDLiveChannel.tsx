@@ -15,6 +15,7 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   const [fullscreen,setFullscreen]=useState(false);
   const [position,setPosition]=useState<Position|null>(null);
   const stageRef=useRef<HTMLElement|null>(null);
+  const wasMini=useRef(false);
   const drag=useRef<{id:number;offsetX:number;offsetY:number}|null>(null);
 
   useEffect(()=>{
@@ -33,6 +34,11 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   },[]);
 
   const mini=isMini&&!fullscreen;
+
+  useEffect(()=>{
+    if(wasMini.current&&!mini)stageRef.current?.scrollIntoView({block:"start"});
+    wasMini.current=mini;
+  },[mini]);
 
   useEffect(()=>{
     if(!mini)return;
@@ -106,6 +112,11 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
               <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/>
             </svg>
             <span>Live Drop</span>
+          </button>
+          <button type="button" className={styles.restoreMini} onClick={toggleMini} title="Restore player" aria-label="Restore live player">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M7 17 17 7M7 7h10v10"/>
+            </svg>
           </button>
           {closeMini?<button type="button" className={styles.closeMini} onClick={closeMini} title="Close mini player" aria-label="Close mini player">×</button>:null}
         </header>:!fullscreen?<header className={styles.header}>

@@ -265,7 +265,7 @@ function workerShow(db,market="us",now=Date.now(),lookaheadMs=10*60*1000) {
   ).get(market,nowIso,new Date(now+lookaheadMs).toISOString(),nowIso)||null;
   return upcoming?{show:upcoming,opening:true}:null;
 }
-function productById(db,show,productId,now=Date.now()) {
+function productById(db,show,productId,now=Date.now(),includeLastChecked=false) {
   const ids=JSON.parse(show.product_ids);
   const index=ids.indexOf(Number(productId));
   if(index<0)return {index:-1,product:null};
@@ -274,8 +274,9 @@ function productById(db,show,productId,now=Date.now()) {
   ).get(ids[index],show.market);
   if(!product)return {index,product:null};
   const checked=Date.parse(product.checked_at||"");
-  const priceVerified=Number.isFinite(checked) && now-checked<60*60000 && now>=checked
+  const priceRecorded=Number.isFinite(checked) && now>=checked
     && Number.isFinite(product.current_price) && product.current_price>0;
+  const priceVerified=priceRecorded && now-checked<60*60000;
   const referencePrice=priceVerified && Number.isFinite(product.original_price)
     && product.original_price>product.current_price ? product.original_price : null;
   return {index,product:{
@@ -284,16 +285,19 @@ function productById(db,show,productId,now=Date.now()) {
     price:priceVerified?product.current_price:null,reference_price:referencePrice,currency:product.currency,
     image_url:product.image_url,affiliate_url:product.affiliate_url,
     stock_status:"unknown",
-    price_verified:priceVerified
+    price_verified:priceVerified,
+    ...(includeLastChecked && !priceVerified && priceRecorded
+      ? {last_checked_offer:{price:product.current_price,checked_at:new Date(checked).toISOString()}}
+      : {}),
   }};
 }
-function currentProduct(db,show,now=Date.now()) {
+function currentProduct(db,show,now=Date.now(),includeLastChecked=false) {
   const ids=JSON.parse(show.product_ids);
   const start=Date.parse(show.start_at);
   const durationMs=Math.max(1,Math.min(SHOW_MINUTES,Number(show.duration_minutes)||SHOW_MINUTES))*60000;
   const elapsed=Math.min(durationMs-1,Math.max(0,now-start));
   const index=Math.min(ids.length-1,Math.floor(elapsed/(durationMs/ids.length)));
-  return productById(db,show,ids[index],now);
+  return productById(db,show,ids[index],now,includeLastChecked);
 }
 function activeViewerCount(db,showId,now=Date.now(),ttlMs=45*1000) {
   const cutoff=new Date(now-ttlMs).toISOString();
@@ -304,7 +308,7 @@ function activeViewerCount(db,showId,now=Date.now(),ttlMs=45*1000) {
 function publicShow(db,market,now=Date.now()) {
   const show=currentShow(db,market,now);
   if(!show)return null;
-  const {index,product}=currentProduct(db,show,now);
+  const {index,product}=currentProduct(db,show,now,true);
   return {
     show_id:show.id,state:"live",market:show.market,
     start_at:show.start_at,end_at:show.end_at,

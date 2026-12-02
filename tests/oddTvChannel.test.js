@@ -61,6 +61,11 @@ test("stale product price is not spoken as current",()=>{
  assert.ok(at);
  const p=tv.currentProduct(db,at,time+1000).product;
  assert.equal(p.price,null);
+ assert.equal(p.last_checked_offer,undefined);
+ const onAir=tv.publicShow(db,"us",time+1000).product;
+ assert.equal(onAir.price,null);
+ assert.equal(onAir.reference_price,null);
+ assert.deepEqual(onAir.last_checked_offer,{price:29.99,checked_at:new Date(time-2*60*60000).toISOString()});
  db.close();
 });
 
@@ -76,6 +81,7 @@ test("live graphics receive a seller list price only for a fresh offer with a re
  db.exec("UPDATE products SET original_price=39.99, checked_at=NULL WHERE id=1");
  assert.equal(offer().price,null);
  assert.equal(offer().reference_price,null);
+ assert.equal(offer().last_checked_offer,undefined);
  db.close();
 });
 

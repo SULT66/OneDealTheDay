@@ -1,10 +1,10 @@
 "use client";
 
-import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react";
+import {createContext,useCallback,useContext,useEffect,useRef,useState,type ReactNode} from "react";
 import {usePathname,useRouter} from "next/navigation";
 import {ODDLiveChannel} from "./ODDLiveChannel";
 
-type SetLiveSource=(url:string|null)=>void;
+type SetLiveSource=(url:string)=>void;
 const LiveSourceContext=createContext<SetLiveSource>(()=>{});
 
 export function useODDLiveSource() {
@@ -18,6 +18,7 @@ export function ODDLiveSession({market,children}:{market:string;children:ReactNo
   const livePath=`/${market}/live`;
   const onLivePage=usePathname().replace(/\/$/,"")===livePath;
   const restoreOnReturn=useRef(false);
+  const registerSource=useCallback((url:string)=>setSource(url),[]);
 
   useEffect(()=>{
     if(onLivePage&&restoreOnReturn.current){
@@ -26,11 +27,10 @@ export function ODDLiveSession({market,children}:{market:string;children:ReactNo
     }
   },[onLivePage]);
 
-
   function setCompact(compact:boolean) {
     if(!onLivePage&&!compact){
       restoreOnReturn.current=true;
-      router.push(livePath);
+      router.push(livePath,{scroll:false});
       return;
     }
     setMini(compact);
@@ -42,7 +42,7 @@ export function ODDLiveSession({market,children}:{market:string;children:ReactNo
     setSource(null);
   }
 
-  return <LiveSourceContext.Provider value={setSource}>
+  return <LiveSourceContext.Provider value={registerSource}>
     {source&&(onLivePage||mini)?<ODDLiveChannel market={market} embedUrl={source}
       isMini={mini} onMiniChange={setCompact} onShowEnd={clearSession}
       closeMini={!onLivePage?clearSession:undefined}/>:null}
