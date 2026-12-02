@@ -176,7 +176,11 @@ export function LiveDropPanel({
   const legacyOnAir = drop?.state === "waiting" || drop?.state === "live";
   const tvVisible = Boolean(!legacyOnAir && tvEmbedUrl && tv);
   const liveSource = tvVisible && tv?.state === "live" ? tvEmbedUrl ?? null : null;
-  useEffect(() => setLiveSource(liveSource), [liveSource, setLiveSource]);
+  useEffect(() => {
+    // The session checks for the end of the show itself. A freshly mounted
+    // page can briefly have no status while its first request is in flight.
+    if (liveSource) setLiveSource(liveSource);
+  }, [liveSource, setLiveSource]);
   const reported = useRef(new Set<string>());
   useEffect(() => {
     if (!drop || tvVisible) return;

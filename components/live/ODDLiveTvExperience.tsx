@@ -9,6 +9,7 @@ type Product = {
   id:number;title:string;brand:string|null;retailer_name:string|null;
   description:string|null;price:number|null;reference_price?:number|null;currency:string|null;
   image_url:string|null;affiliate_url:string|null;price_verified:boolean;
+  last_checked_offer?:{price:number;checked_at:string}|null;
 };
 type Show = {
   show_id:number;state:string;product_index:number;product_count:number;
@@ -80,10 +81,10 @@ export function ODDLiveTvExperience({
   const product=show?.product;
   const offer=product?formatOffer(product):null;
 
-  const displayControls=<>
-    {!compact&&!fullscreen?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Medium player":"Wide player"} aria-pressed={expanded} title={expanded?"Medium player":"Wide player"}><LiveIcon name="size"/></button>:null}
-    {!compact?<button type="button" onClick={onFullscreen} aria-label={fullscreen?"Exit full screen":"Full screen"} title={fullscreen?"Exit full screen":"Full screen"}><LiveIcon name="fullscreen"/></button>:null}
-    <button type="button" onClick={onCompactToggle} aria-label={compact?"Restore live player":"Mini player"} title={compact?"Restore player":"Mini player"}><LiveIcon name={compact?"restore":"minimize"}/></button>
+  const displayControls=compact?null:<>
+    {!fullscreen?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Medium player":"Wide player"} aria-pressed={expanded} title={expanded?"Medium player":"Wide player"}><LiveIcon name="size"/></button>:null}
+    <button type="button" onClick={onFullscreen} aria-label={fullscreen?"Exit full screen":"Full screen"} title={fullscreen?"Exit full screen":"Full screen"}><LiveIcon name="fullscreen"/></button>
+    <button type="button" onClick={onCompactToggle} aria-label="Mini player" title="Mini player"><LiveIcon name="minimize"/></button>
   </>;
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
@@ -95,13 +96,13 @@ export function ODDLiveTvExperience({
           </span>
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
+          {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
           {show?.state==="live"&&product&&!compact?(
             <section className={styles.onScreenProduct} aria-label="Featured product">
               {product.image_url?<img src={product.image_url} alt="" className={styles.onScreenImage}/>:null}
               <div className={styles.onScreenDetails}>
                 <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
                 <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
-                {offer?<OfferPrices offer={offer}/>:<span className={styles.onScreenStore}>Check price at store</span>}
               </div>
               {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
             </section>
@@ -113,21 +114,30 @@ export function ODDLiveTvExperience({
 }
 
 function formatOffer(product:Product) {
-  if(!product.price_verified||product.price==null||!Number.isFinite(product.price)||product.price<=0
-    ||!product.currency||!/^[A-Z]{3}$/.test(product.currency))return null;
+  if(!product.currency||!/^[A-Z]{3}$/.test(product.currency))return null;
   const money=new Intl.NumberFormat("en-US",{style:"currency",currency:product.currency});
-  const price=money.format(product.price);
+  const current=product.price_verified?product.price:null;
+  const historical=product.last_checked_offer;
+  if(current==null||!Number.isFinite(current)||current<=0){
+    if(!historical||!Number.isFinite(historical.price)||historical.price<=0)return null;
+    const checked=Date.parse(historical.checked_at);
+    if(!Number.isFinite(checked))return null;
+    const date=new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric",timeZone:"UTC"}).format(checked);
+    return {price:money.format(historical.price),label:"Last checked "+date,reference:null,savings:null};
+  }
+  const price=money.format(current);
   const reference=product.reference_price;
-  if(reference==null||!Number.isFinite(reference)||reference<=product.price||money.format(reference)===price)
-    return {price,reference:null,savings:null};
-  return {price,reference:money.format(reference),savings:money.format(reference-product.price)};
+  if(reference==null||!Number.isFinite(reference)||reference<=current||money.format(reference)===price)
+    return {price,label:"Current price",reference:null,savings:null};
+  return {price,label:"Current price",reference:money.format(reference),savings:money.format(reference-current)};
 }
 
-function OfferPrices({offer}:{offer:NonNullable<ReturnType<typeof formatOffer>>}) {
-  return <div className={styles.offerPrices}>
-    <strong className={styles.price} aria-label={"Current price "+offer.price}>{offer.price}</strong>
-    {offer.reference?<span className={styles.referencePrice}>Seller list <s>{offer.reference}</s></span>:null}
-    {offer.savings?<span className={styles.offerSavings}>Save {offer.savings}</span>:null}
+function OfferPrices({offer}:{offer:ReturnType<typeof formatOffer>}) {
+  return <div className={styles.offerPrices} aria-label="Product price">
+    <span className={styles.priceLabel}>{offer?.label??"Price"}</span>
+    {offer?<strong className={styles.price}>{offer.price}</strong>:<span className={styles.priceLabel}>Check at store</span>}
+    {offer?.reference?<span className={styles.referencePrice}>Seller list <s>{offer.reference}</s></span>:null}
+    {offer?.savings?<span className={styles.offerSavings}>Save {offer.savings}</span>:null}
   </div>;
 }
 
@@ -177,7 +187,6 @@ function LiveIcon({name}:{name:string}) {
     fullscreen:<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>,
     size:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14m10-14v14"/></>,
     minimize:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M13 12h6v5h-6z"/></>,
-    restore:<path d="M7 17 17 7M7 7h10v10"/>,
     arrow:<path d="M4 12h16m-6-6 6 6-6 6"/>,
   };
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
