@@ -589,7 +589,11 @@ def patch_rendered_speech(player):
 
 def patch_realtime_player(player):
     if "from odd_live_realtime import LiveFrames" in player:
-        return player
+        return player.replace(
+            'frame,segment=first,b"\\0"*AUDIO_BYTES_PER_FRAME',
+            'frame,segment=frames.last_frame,b"\\0"*AUDIO_BYTES_PER_FRAME',
+            1,
+        )
 
     def replace(anchor, updated):
         nonlocal player
@@ -633,7 +637,7 @@ def patch_realtime_player(player):
                         print("REALTIME_PLAYBACK_FAILED",type(error).__name__,flush=True)
                         current=None
                         speech_started=False
-                        frame,segment=first,b"\\0"*AUDIO_BYTES_PER_FRAME
+                        frame,segment=frames.last_frame,b"\\0"*AUDIO_BYTES_PER_FRAME
                     frame_count+=1
                     total=int(info["frame_count"])
                 else:
