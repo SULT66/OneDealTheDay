@@ -1,7 +1,7 @@
 "use strict";
 
 const tv=require("./oddTvChannel");
-const {ROTATION_WORDS_PER_MINUTE}=require("./oddTvScript");
+const {ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION}=require("./oddTvScript");
 const {sourceSql,uniqueProductsInOrder}=require("./publicCatalog");
 
 const DAILY_PRODUCTS=10;
@@ -27,6 +27,7 @@ function init(db) {
       script TEXT,
       script_minutes INTEGER,
       script_words_per_minute INTEGER,
+      script_style_version INTEGER,
       retry_after INTEGER NOT NULL DEFAULT 0,
       last_started_at INTEGER,
       PRIMARY KEY(market,day,product_id),
@@ -42,7 +43,7 @@ function init(db) {
       ON odd_tv_rotation_entries(market,product_id,day DESC);
   `);
   const columns=new Set(db.pragma("table_info(odd_tv_rotation_entries)").map(column=>column.name));
-  for(const name of ["script_minutes","script_words_per_minute"]){
+  for(const name of ["script_minutes","script_words_per_minute","script_style_version"]){
     if(!columns.has(name))db.exec(`ALTER TABLE odd_tv_rotation_entries ADD COLUMN ${name} INTEGER`);
   }
 }
@@ -57,10 +58,11 @@ function status(db,timezone,now=Date.now()) {
   const state=control(db);
   const day=dayInMarket(now,timezone);
   const counts=db.prepare(`
-    SELECT COUNT(*) AS selected,COUNT(CASE WHEN script_minutes=? AND script_words_per_minute=? THEN script END) AS scripted,
+    SELECT COUNT(*) AS selected,
+      COUNT(CASE WHEN script_minutes=? AND script_words_per_minute=? AND script_style_version=? THEN script END) AS scripted,
       COUNT(CASE WHEN last_started_at IS NOT NULL THEN 1 END) AS started
       FROM odd_tv_rotation_entries WHERE market=? AND day=?
-  `).get(SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,state.market,day);
+  `).get(SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION,state.market,day);
   return {enabled:Boolean(state.enabled),market:state.market,day,detail:state.detail,
     daily_products:DAILY_PRODUCTS,segment_minutes:SEGMENT_MINUTES,...counts};
 }
@@ -139,20 +141,32 @@ function retireFailedShow(db,now) {
   }
 }
 
-function offerReadout(script,product) {
+function offerReadout(db,script,product) {
   let line="Use Shop this find to check the price and availability directly with the retailer.";
+  let delivery="For delivery, enter your postal code on the seller’s page to see the cost and estimated arrival.";
   if(product.price_verified&&Number.isFinite(product.price)&&/^[A-Z]{3}$/.test(product.currency||"")){
     const money=new Intl.NumberFormat("en-US",{style:"currency",currency:product.currency});
     line=`The price at our latest check was ${money.format(product.price)}.`;
     if(Number.isFinite(product.reference_price)&&product.reference_price>product.price
       &&money.format(product.reference_price)!==money.format(product.price)){
-      line+=` The seller listed a regular price of ${money.format(product.reference_price)}.`;
+      line+=` The seller listed ${money.format(product.reference_price)} as the regular price. That’s ${money.format(product.reference_price-product.price)} less at our last check.`;
     }
-    line+=" Check the store for the latest offer.";
+    const shipping=db.prepare("SELECT shipping_summary,shipping_cost FROM products WHERE id=?").get(product.id);
+    const summary=String(shipping?.shipping_summary||"").trim();
+    const quoted=summary.match(/^([A-Z]{3}) ([0-9]+(?:\.[0-9]{2})?) shipping(?: via .+)?$/);
+    if(shipping?.shipping_cost===0&&/^Free shipping(?: via .+)?$/i.test(summary)){
+      delivery="The listing showed a free shipping option at our last check. Enter your postal code to confirm availability and the estimated arrival.";
+    }else if(quoted?.[1]===product.currency&&Number(quoted[2])===shipping.shipping_cost&&shipping.shipping_cost>0){
+      delivery=`The listing showed shipping at ${money.format(shipping.shipping_cost)} at our last check. Enter your postal code to confirm the cost and estimated arrival.`;
+    }else {
+      const estimate=summary.match(/^Delivery in about ([1-9][0-9]?) days$/i);
+      if(estimate)delivery=`The listing estimated delivery in about ${Number(estimate[1])} days when we checked. Confirm the cost and arrival for your postal code.`;
+    }
   }
-  const paragraph=script.indexOf("\n\n");
-  if(paragraph===-1)return script+"\n\n"+line;
-  return script.slice(0,paragraph)+"\n\n"+line+script.slice(paragraph);
+  const paragraphs=script.trim().split(/\n[ \t]*\n/);
+  paragraphs.splice(Math.max(1,Math.floor(paragraphs.length/2)),0,delivery);
+  paragraphs.splice(1,0,line);
+  return paragraphs.join("\n\n");
 }
 
 function position(db,showId) {
@@ -174,7 +188,8 @@ function availableEntries(db,market,day,now) {
 }
 
 function scriptReady(entry) {
-  return entry.script&&entry.script_minutes===SEGMENT_MINUTES&&entry.script_words_per_minute===ROTATION_WORDS_PER_MINUTE;
+  return entry.script&&entry.script_minutes===SEGMENT_MINUTES&&entry.script_words_per_minute===ROTATION_WORDS_PER_MINUTE
+    &&entry.script_style_version===SCRIPT_STYLE_VERSION;
 }
 
 function nextSpeech(db,showId,now=Date.now()) {
@@ -186,7 +201,7 @@ function nextSpeech(db,showId,now=Date.now()) {
   const entry=availableEntries(db,airing.market,airing.day,now).find(scriptReady);
   if(!entry)return null;
   const {product}=tv.productById(db,{market:airing.market,product_ids:JSON.stringify([entry.product_id])},entry.product_id,now);
-  return {script_text:offerReadout(entry.script,product),presentation_target_ms:SEGMENT_MINUTES*60000};
+  return {script_text:offerReadout(db,entry.script,product),presentation_target_ms:SEGMENT_MINUTES*60000};
 }
 
 function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
@@ -204,7 +219,7 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
     if(!activeShow&&ready){
       const {product}=tv.productById(db,{market:state.market,product_ids:JSON.stringify([ready.product_id])},ready.product_id,now);
       const id=tv.createShow(db,{market:state.market,productIds:[ready.product_id],presentationOnly:true,
-        scriptText:offerReadout(ready.script,product),scriptTarget:SEGMENT_MINUTES,now});
+        scriptText:offerReadout(db,ready.script,product),scriptTarget:SEGMENT_MINUTES,now});
       tv.startShow(db,id,{now,presentationOnly:true});
       db.prepare("INSERT INTO odd_tv_rotation_airings(show_id,market,day,product_id) VALUES(?,?,?,?)")
         .run(id,state.market,day,ready.product_id);
@@ -235,9 +250,11 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
       try{
         const script=await generateScript(product,SEGMENT_MINUTES,{includeOfferReadout:true});
         // Keep a valid draft even if the operator stopped while it was generating.
-        db.prepare(`UPDATE odd_tv_rotation_entries SET script=?,script_minutes=?,script_words_per_minute=?,retry_after=0
-          WHERE market=? AND day=? AND product_id=? AND (script IS NULL OR script_minutes IS NOT ? OR script_words_per_minute IS NOT ?)`)
-          .run(script,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,next.market,next.day,next.product_id,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE);
+        db.prepare(`UPDATE odd_tv_rotation_entries SET script=?,script_minutes=?,script_words_per_minute=?,script_style_version=?,retry_after=0
+          WHERE market=? AND day=? AND product_id=?
+            AND (script IS NULL OR script_minutes IS NOT ? OR script_words_per_minute IS NOT ? OR script_style_version IS NOT ?)`)
+          .run(script,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION,next.market,next.day,next.product_id,
+            SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION);
         db.prepare("UPDATE odd_tv_rotation_control SET detail='' WHERE id=1 AND revision=?").run(revision);
       }catch(error){
         db.prepare("UPDATE odd_tv_rotation_control SET detail=? WHERE id=1 AND revision=?")
