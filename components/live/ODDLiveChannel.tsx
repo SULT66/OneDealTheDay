@@ -1,12 +1,19 @@
 "use client";
 
-import {useCallback,useEffect,useRef,useState,type KeyboardEvent,type PointerEvent} from "react";
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent,type PointerEvent} from "react";
 import {ODDLiveTvExperience} from "./ODDLiveTvExperience";
 import styles from "./ODDLiveChannel.module.css";
 
 type PlayerSize="medium"|"wide";
 type Position={x:number;y:number};
 const miniGutter=12;
+const stageRatio=16/9;
+
+function fittedWidth(viewportHeight:number,videoTop:number,frameWidth:number) {
+  // Leave a small bottom margin and keep the controls usable in shallow windows.
+  const availableHeight=Math.max(180,viewportHeight-videoTop-16);
+  return Math.floor(availableHeight*stageRatio+frameWidth);
+}
 
 export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,closeMini}:{
   embedUrl:string;market:string;isMini:boolean;onMiniChange:(mini:boolean)=>void;onShowEnd:()=>void;closeMini?:()=>void;
@@ -14,6 +21,7 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   const [size,setSize]=useState<PlayerSize>("medium");
   const [fullscreen,setFullscreen]=useState(false);
   const [position,setPosition]=useState<Position|null>(null);
+  const [fitWidth,setFitWidth]=useState<number>();
   const stageRef=useRef<HTMLElement|null>(null);
   const drag=useRef<{id:number;offsetX:number;offsetY:number}|null>(null);
 
@@ -33,6 +41,34 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   },[]);
 
   const mini=isMini&&!fullscreen;
+  const fitToViewport=!mini&&!fullscreen&&size==="medium";
+
+  useLayoutEffect(()=>{
+    if(!fitToViewport)return;
+    const channel=stageRef.current;
+    const videoStage=channel?.querySelector(`.${styles.stage}`);
+    if(!channel||!videoStage)return;
+    const viewport=window.visualViewport;
+    const measure=()=>{
+      const stageBounds=videoStage.getBoundingClientRect();
+      const pageHeight=document.documentElement.clientHeight;
+      const viewportHeight=Math.min(pageHeight,viewport?.height??pageHeight);
+      const videoTop=stageBounds.top+window.scrollY;
+      const frameWidth=channel.getBoundingClientRect().width-stageBounds.width;
+      setFitWidth(fittedWidth(viewportHeight,videoTop,frameWidth));
+    };
+    measure();
+    const observer=new ResizeObserver(measure);
+    observer.observe(document.body);
+    observer.observe(videoStage);
+    window.addEventListener("resize",measure);
+    viewport?.addEventListener("resize",measure);
+    return()=>{
+      observer.disconnect();
+      window.removeEventListener("resize",measure);
+      viewport?.removeEventListener("resize",measure);
+    };
+  },[fitToViewport]);
 
   useEffect(()=>{
     if(!mini)return;
@@ -96,7 +132,8 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
       ref={stageRef}
       aria-label="ODD Live TV"
       className={[styles.channel,mini?styles.mini:"",fullscreen?styles.fullscreen:"",size==="wide"?styles.expanded:""].join(" ")}
-      style={mini&&position?{left:position.x,top:position.y,right:"auto",bottom:"auto"}:undefined}
+      style={mini&&position?{left:position.x,top:position.y,right:"auto",bottom:"auto"}:
+        fitToViewport&&fitWidth?{maxWidth:Math.min(1320,fitWidth)}:undefined}
     >
       <div className={styles.shell}>
         {mini?<header className={styles.miniHeader}>
