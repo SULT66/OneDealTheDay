@@ -1,24 +1,48 @@
 "use client";
 
-import {useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useRef,useState,type KeyboardEvent,type PointerEvent} from "react";
 import {ODDLiveTvExperience} from "./ODDLiveTvExperience";
 import styles from "./ODDLiveChannel.module.css";
 
-/**
- * Public ODD Live TV stage with landscape framing and storefront controls.
- * Playback uses the public read endpoint, never the publishing endpoint.
- */
+type PlayerSize="medium"|"wide"|"mini";
+type Position={x:number;y:number};
+const miniGutter=12;
+
 export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string}) {
-  const [compact,setCompact]=useState(false);
-  const [expanded,setExpanded]=useState(false);
+  const [size,setSize]=useState<PlayerSize>("medium");
   const [fullscreen,setFullscreen]=useState(false);
+  const [position,setPosition]=useState<Position|null>(null);
   const stageRef=useRef<HTMLElement|null>(null);
+  const previousSize=useRef<Exclude<PlayerSize,"mini">>("medium");
+  const drag=useRef<{id:number;offsetX:number;offsetY:number}|null>(null);
 
   useEffect(()=>{
-    const changed=()=>setFullscreen(Boolean(document.fullscreenElement));
+    const changed=()=>setFullscreen(document.fullscreenElement===stageRef.current);
     document.addEventListener("fullscreenchange",changed);
     return()=>document.removeEventListener("fullscreenchange",changed);
   },[]);
+
+  const clampPosition=useCallback(({x,y}:Position):Position=>{
+    const bounds=stageRef.current?.getBoundingClientRect();
+    if(!bounds)return {x,y};
+    return {
+      x:Math.max(miniGutter,Math.min(x,window.innerWidth-bounds.width-miniGutter)),
+      y:Math.max(miniGutter,Math.min(y,window.innerHeight-bounds.height-miniGutter)),
+    };
+  },[]);
+
+  const mini=size==="mini"&&!fullscreen;
+
+  useEffect(()=>{
+    if(!mini)return;
+    const reposition=()=>setPosition(value=>value?clampPosition(value):null);
+    window.addEventListener("resize",reposition);
+    window.visualViewport?.addEventListener("resize",reposition);
+    return()=>{
+      window.removeEventListener("resize",reposition);
+      window.visualViewport?.removeEventListener("resize",reposition);
+    };
+  },[mini,clampPosition]);
 
   if(!embedUrl)return null;
   let playerUrl:string;
@@ -30,24 +54,62 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
 
   async function toggleFullscreen(){
     try{
-      if(document.fullscreenElement)await document.exitFullscreen();
+      if(document.fullscreenElement===stageRef.current)await document.exitFullscreen();
       else await stageRef.current?.requestFullscreen();
     }catch{}
   }
 
-  function toggleCompact(){
-    if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{});
-    setCompact(value=>!value);
+  function toggleMini(){
+    if(size==="mini"){
+      setSize(previousSize.current);
+      return;
+    }
+    if(document.fullscreenElement===stageRef.current)void document.exitFullscreen().catch(()=>{});
+    previousSize.current=size;
+    setPosition(null);
+    setSize("mini");
+  }
+
+  function startDrag(event:PointerEvent<HTMLButtonElement>){
+    if(!event.isPrimary||event.button!==0)return;
+    const bounds=stageRef.current?.getBoundingClientRect();
+    if(!bounds)return;
+    drag.current={id:event.pointerId,offsetX:event.clientX-bounds.left,offsetY:event.clientY-bounds.top};
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveDrag(event:PointerEvent<HTMLButtonElement>){
+    const active=drag.current;
+    if(!active||active.id!==event.pointerId)return;
+    setPosition(clampPosition({x:event.clientX-active.offsetX,y:event.clientY-active.offsetY}));
+  }
+
+  function moveByKey(event:KeyboardEvent<HTMLButtonElement>){
+    const delta:Record<string,Position>={ArrowLeft:{x:-24,y:0},ArrowRight:{x:24,y:0},ArrowUp:{x:0,y:-24},ArrowDown:{x:0,y:24}};
+    const step=delta[event.key];
+    const bounds=stageRef.current?.getBoundingClientRect();
+    if(!step||!bounds)return;
+    event.preventDefault();
+    setPosition(clampPosition({x:bounds.left+step.x,y:bounds.top+step.y}));
   }
 
   return (
     <section
       ref={stageRef}
       aria-label="ODD Live TV"
-      className={[styles.channel, compact&&!fullscreen ? styles.mini : "", fullscreen ? styles.fullscreen : "", expanded ? styles.expanded : ""].join(" ")}
+      className={[styles.channel,mini?styles.mini:"",fullscreen?styles.fullscreen:"",size==="wide"?styles.expanded:""].join(" ")}
+      style={mini&&position?{left:position.x,top:position.y,right:"auto",bottom:"auto"}:undefined}
     >
       <div className={styles.shell}>
-        {!compact&&!fullscreen?<header className={styles.header}>
+        {mini?<header className={styles.miniHeader}>
+          <button type="button" className={styles.dragHandle} aria-label="Move mini player with arrow keys" title="Drag to move"
+            onPointerDown={startDrag} onPointerMove={moveDrag} onLostPointerCapture={()=>{drag.current=null;}} onKeyDown={moveByKey}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/>
+            </svg>
+            <span>Live Drop</span>
+          </button>
+        </header>:!fullscreen?<header className={styles.header}>
           <div className={styles.heading}>
             <span className={styles.brandMark} aria-hidden="true">ODD<span>▶</span></span>
             <div>
@@ -59,11 +121,12 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
         <ODDLiveTvExperience
           market={market}
           embedUrl={playerUrl}
-          compact={compact&&!fullscreen}
+          compact={mini}
           onFullscreen={()=>void toggleFullscreen()}
-          onSizeToggle={()=>setExpanded(value=>!value)}
-          onCompactToggle={toggleCompact}
-          expanded={expanded}
+          onSizeToggle={()=>setSize(current=>current==="wide"?"medium":"wide")}
+          onCompactToggle={toggleMini}
+          expanded={size==="wide"}
+          fullscreen={fullscreen}
         />
       </div>
     </section>
