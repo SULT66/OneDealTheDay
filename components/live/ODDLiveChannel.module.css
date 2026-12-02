@@ -28,10 +28,9 @@
 @media (prefers-reduced-motion:reduce) { .liveBadge .statusDot { animation:none; } }
 .viewers { display:inline-flex; align-items:center; gap:6px; padding:3px 7px; border-radius:4px; background:#191c19ef; color:white; font-size:clamp(8px,1.05cqw,11px); font-weight:750; }
 .viewers svg { width:13px; height:13px; }
-.onScreenProduct { width:100%; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:8px; padding:clamp(6px,1cqw,12px); border-radius:5px; border-inline-start:3px solid var(--lime); background:#191c19f5; color:white; box-shadow:0 6px 16px #0005; }
-.onScreenImage { width:clamp(26px,4.6cqw,54px); aspect-ratio:1; object-fit:contain; border-radius:5px; background:#fff; }
+.onScreenProduct { width:100%; min-width:0; display:grid; gap:clamp(4px,.65cqw,10px); padding:clamp(4px,.75cqw,12px); border-radius:6px; border-inline-end:3px solid var(--lime); background:#191c19; color:white; box-shadow:0 6px 16px #0005; }
+.onScreenImage { display:block; width:100%; height:clamp(35px,10.6cqw,165px); object-fit:contain; border-radius:4px; background:#fff; }
 .onScreenDetails { min-width:0; }
-.onScreenDetails:first-child { grid-column:1/-1; }
 .onScreenStore { display:block; margin:0 0 3px; color:#d9e1d6; font-size:clamp(8px,1.08cqw,11px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .onScreenTitle { display:-webkit-box; margin:0; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:clamp(11px,1.5cqw,24px); font-weight:800; line-height:1.15; }
 .offerPrices { display:grid; justify-items:start; width:100%; gap:clamp(2px,.35cqw,6px); padding:clamp(4px,.7cqw,12px) clamp(7px,1cqw,16px); border-radius:4px; border-inline-end:3px solid var(--lime); background:#191c19f5; box-shadow:0 3px 10px #0004; }
@@ -64,21 +63,21 @@
 .compact .viewers,.compact .liveClock { display:none; }
 .compact .onAir { width:clamp(84px,31cqw,122px); }
 .compact .offerSavings { display:none; }
+.compact .onScreenProduct { padding:0; border:0; }
+.compact .onScreenImage { height:clamp(31px,13cqw,48px); }
 .fullscreen { position:fixed; inset:0; z-index:100; max-width:none; height:100dvh; padding:0; overflow:auto; background:#101110; }
 .fullscreen .shell { width:100%; min-height:100%; border:0; border-radius:0; background:#101110; }
 .fullscreen .experience { width:100%; max-width:177.777778dvh; margin:0 auto; }
 @container (max-width:680px) {
   .onAir { width:clamp(85px,28cqw,175px); }
-  .onScreenProduct { gap:5px; }
-  .onScreenImage { display:none; }
-  .onScreenDetails { grid-column:1/-1; }
 }
 @container (max-width:460px) {
   .onAir { width:clamp(85px,29cqw,132px); }
   .viewers,.liveClock,.onScreenDetails,.offerSavings { display:none; }
   .onScreenProduct { padding:0; border:0; background:none; }
   .onScreenShop { min-height:20px; }
-  .fallbackControls { bottom:39px; inset-inline-end:6px; }
+  .toolbar { justify-content:flex-start; }
+  .fallbackControls { bottom:39px; inset-inline:6px auto; }
 }
 @media (max-width:540px) {
   .channel { padding:14px 10px 0; }

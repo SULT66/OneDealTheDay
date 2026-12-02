@@ -15,7 +15,6 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   const [fullscreen,setFullscreen]=useState(false);
   const [position,setPosition]=useState<Position|null>(null);
   const stageRef=useRef<HTMLElement|null>(null);
-  const wasMini=useRef(false);
   const drag=useRef<{id:number;offsetX:number;offsetY:number}|null>(null);
 
   useEffect(()=>{
@@ -34,11 +33,6 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   },[]);
 
   const mini=isMini&&!fullscreen;
-
-  useEffect(()=>{
-    if(wasMini.current&&!mini)stageRef.current?.scrollIntoView({block:"start"});
-    wasMini.current=mini;
-  },[mini]);
 
   useEffect(()=>{
     if(!mini)return;
