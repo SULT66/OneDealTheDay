@@ -14,7 +14,7 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
   const [fallback, setFallback] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [ready, setReady] = useState(false);
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -26,6 +26,16 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
     let disposed = false;
     let hls: Hls | null = null;
     const useFallback = () => { if (!disposed) setFallback(true); };
+    const startPlayback = async () => {
+      try {
+        await video.play();
+      } catch (error) {
+        if (disposed || !(error instanceof DOMException) || error.name !== "NotAllowedError") return;
+        video.muted = true;
+        setMuted(true);
+        await video.play().catch(() => {});
+      }
+    };
     const timeout = window.setTimeout(() => {
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) useFallback();
     }, 15000);
@@ -34,7 +44,7 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
     if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.addEventListener("error", useFallback);
       video.src = endpoint.toString();
-      void video.play().catch(() => {});
+      void startPlayback();
     } else {
       void import("hls.js").then(({ default: HlsPlayer }) => {
         if (disposed) return;
@@ -52,7 +62,7 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
           if (data.fatal) useFallback();
         });
         hls.on(HlsPlayer.Events.MANIFEST_PARSED, () => {
-          void video.play().catch(() => { /* The play button remains available. */ });
+          void startPlayback();
         });
         hls.loadSource(endpoint.toString());
         hls.attachMedia(video);
@@ -76,14 +86,27 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
     else video.pause();
   }
 
-  if (fallback) return <><iframe
-    src={embedUrl}
-    title="ODD Live shopping television stream"
-    allow="autoplay; fullscreen; picture-in-picture"
-    allowFullScreen
-    referrerPolicy="strict-origin-when-cross-origin"
-    className={styles.fallbackPlayer}
-  />{fallbackControls?<div className={styles.fallbackControls}>{fallbackControls}</div>:null}</>;
+  function toggleSound() {
+    const video=videoRef.current;
+    if(!video)return;
+    video.muted=!video.muted;
+    setMuted(video.muted);
+    if(!video.muted&&video.paused)void video.play().catch(()=>{});
+  }
+
+  if (fallback) {
+    const source=new URL(embedUrl);
+    source.searchParams.set("autoplay","true");
+    source.searchParams.set("muted","false");
+    source.searchParams.set("disablepictureinpicture","true");
+    return <><iframe
+      src={source.toString()}
+      title="ODD Live shopping television stream"
+      allow="autoplay; fullscreen 'none'; picture-in-picture 'none'"
+      referrerPolicy="strict-origin-when-cross-origin"
+      className={styles.fallbackPlayer}
+    />{fallbackControls?<div className={styles.fallbackControls} role="group" aria-label="Live player layout">{fallbackControls}</div>:null}</>;
+  }
   return <>
     <video ref={videoRef} className={styles.player} autoPlay muted={muted} playsInline disablePictureInPicture
       onPlaying={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)}
@@ -95,7 +118,7 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
             {playing?<path d="M7 5h4v14H7zm6 0h4v14h-4z"/>:<path d="m8 5 12 7-12 7z"/>}
           </svg>
         </button>
-        <button type="button" onClick={()=>setMuted(value=>!value)} aria-label={muted?"Turn on live sound":"Mute live sound"} title={muted?"Turn on sound":"Mute"}>
+        <button type="button" onClick={toggleSound} aria-label={muted?"Turn on live sound":"Mute live sound"} title={muted?"Turn on sound":"Mute"}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 9h4l5-4v14l-5-4H3z"/>
             {muted?<path d="m16 9 5 6m0-6-5 6"/>:<path d="M16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/>}
