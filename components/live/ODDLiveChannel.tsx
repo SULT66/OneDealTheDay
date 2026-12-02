@@ -4,16 +4,17 @@ import {useCallback,useEffect,useRef,useState,type KeyboardEvent,type PointerEve
 import {ODDLiveTvExperience} from "./ODDLiveTvExperience";
 import styles from "./ODDLiveChannel.module.css";
 
-type PlayerSize="medium"|"wide"|"mini";
+type PlayerSize="medium"|"wide";
 type Position={x:number;y:number};
 const miniGutter=12;
 
-export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string}) {
+export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,closeMini}:{
+  embedUrl:string;market:string;isMini:boolean;onMiniChange:(mini:boolean)=>void;onShowEnd:()=>void;closeMini?:()=>void;
+}) {
   const [size,setSize]=useState<PlayerSize>("medium");
   const [fullscreen,setFullscreen]=useState(false);
   const [position,setPosition]=useState<Position|null>(null);
   const stageRef=useRef<HTMLElement|null>(null);
-  const previousSize=useRef<Exclude<PlayerSize,"mini">>("medium");
   const drag=useRef<{id:number;offsetX:number;offsetY:number}|null>(null);
 
   useEffect(()=>{
@@ -31,7 +32,7 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
     };
   },[]);
 
-  const mini=size==="mini"&&!fullscreen;
+  const mini=isMini&&!fullscreen;
 
   useEffect(()=>{
     if(!mini)return;
@@ -60,14 +61,11 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
   }
 
   function toggleMini(){
-    if(size==="mini"){
-      setSize(previousSize.current);
-      return;
+    if(!isMini){
+      if(document.fullscreenElement===stageRef.current)void document.exitFullscreen().catch(()=>{});
+      setPosition(null);
     }
-    if(document.fullscreenElement===stageRef.current)void document.exitFullscreen().catch(()=>{});
-    previousSize.current=size;
-    setPosition(null);
-    setSize("mini");
+    onMiniChange(!isMini);
   }
 
   function startDrag(event:PointerEvent<HTMLButtonElement>){
@@ -109,6 +107,7 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
             </svg>
             <span>Live Drop</span>
           </button>
+          {closeMini?<button type="button" className={styles.closeMini} onClick={closeMini} title="Close mini player" aria-label="Close mini player">×</button>:null}
         </header>:!fullscreen?<header className={styles.header}>
           <div className={styles.heading}>
             <span className={styles.brandMark} aria-hidden="true">ODD<span>▶</span></span>
@@ -127,6 +126,7 @@ export function ODDLiveChannel({embedUrl,market}:{embedUrl?:string;market:string
           onCompactToggle={toggleMini}
           expanded={size==="wide"}
           fullscreen={fullscreen}
+          onShowEnd={onShowEnd}
         />
       </div>
     </section>

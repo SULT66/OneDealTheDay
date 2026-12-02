@@ -1,6 +1,6 @@
 "use client";
 
-import {useCallback,useEffect,useState,type ReactNode} from "react";
+import {useCallback,useEffect,useRef,useState,type ReactNode} from "react";
 import styles from "./ODDLiveChannel.module.css";
 import {ODDLiveVideo} from "./ODDLiveVideo";
 import {analyticsSessionId} from "@/lib/analyticsSession";
@@ -17,20 +17,26 @@ type Show = {
 };
 type Props = {
   embedUrl:string;market:string;compact?:boolean;
-  onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;fullscreen?:boolean;
+  onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;fullscreen?:boolean;onShowEnd?:()=>void;
 };
 
 export function ODDLiveTvExperience({
   embedUrl,market,compact=false,onFullscreen,onSizeToggle,
-  onCompactToggle,expanded=false,fullscreen=false,
+  onCompactToggle,expanded=false,fullscreen=false,onShowEnd,
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
   const [viewerCount,setViewerCount]=useState(0);
+  const seenShow=useRef(false);
+  const endCallback=useRef(onShowEnd);
+  useEffect(()=>{endCallback.current=onShowEnd;},[onShowEnd]);
 
   const refresh=useCallback(async()=>{
     const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
     if(!current?.ok)return;
-    const data=(await current.json().catch(()=>({}))) as {show?:Show|null};
+    const data=(await current.json().catch(()=>null)) as {show?:Show|null}|null;
+    if(!data)return;
+    if(data.show?.state==="live")seenShow.current=true;
+    if(data.show===null&&seenShow.current)endCallback.current?.();
     setShow(data.show||null);
     setViewerCount(Number(data.show?.viewer_count)||0);
   },[market]);
@@ -88,37 +94,20 @@ export function ODDLiveTvExperience({
             <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":"Standby"}
           </span>
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
+          {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
+          {show?.state==="live"&&product&&!compact?(
+            <section className={styles.onScreenProduct} aria-label="Featured product">
+              {product.image_url?<img src={product.image_url} alt="" className={styles.onScreenImage}/>:null}
+              <div className={styles.onScreenDetails}>
+                <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
+                <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
+                {offer?<OfferPrices offer={offer}/>:<span className={styles.onScreenStore}>Check price at store</span>}
+              </div>
+              {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
+            </section>
+          ):null}
         </div>
-        {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
-        {show?.state==="live"&&product&&!compact?(
-          <section className={styles.onScreenProduct} aria-label="On-air offer">
-            {product.image_url?<img src={product.image_url} alt="" className={styles.onScreenImage}/>:null}
-            <div className={styles.onScreenDetails}>
-              <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
-              <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
-              {offer?<OfferPrices offer={offer}/>:<span className={styles.onScreenStore}>Check price at store</span>}
-            </div>
-            {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
-          </section>
-        ):null}
       </div>
-      {!compact?<aside className={styles.sidebar} aria-label="Featured product">
-        <section className={styles.productSection} aria-label="Currently featured product">
-          <div className={styles.sectionLabel}><span className={styles.accentDot}/>{product?"IN THE SPOTLIGHT":"COMING UP"}
-            {show&&show.product_count>1?<span className={styles.productCount}>{show.product_index} / {show.product_count}</span>:null}
-          </div>
-          {product?<>
-            {product.image_url?<div className={styles.productImage}><img src={product.image_url} alt={product.title} loading="eager"/></div>:null}
-            <div className={styles.productDetails}>
-            <p className={styles.retailer}>{product.retailer_name||product.brand||"Featured find"}</p>
-            <h3 className={styles.productTitle}>{product.title}</h3>
-            {offer?<OfferPrices offer={offer}/>:null}
-            {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.shopButton}>Shop this find <LiveIcon name="arrow"/></a>:null}
-            </div>
-            <p className={styles.shopNote}>Purchase on the store’s website. Final price and availability may change.</p>
-          </>:<div className={styles.emptyProduct}><LiveIcon name="bag"/><h3>Your next great find</h3><p>Featured product details will appear here when the show starts.</p></div>}
-        </section>
-      </aside>:null}
     </div>
   );
 }
@@ -190,7 +179,6 @@ function LiveIcon({name}:{name:string}) {
     minimize:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M13 12h6v5h-6z"/></>,
     restore:<path d="M7 17 17 7M7 7h10v10"/>,
     arrow:<path d="M4 12h16m-6-6 6 6-6 6"/>,
-    bag:<><path d="M5 8h14l2 13H3L5 8Z"/><path d="M8 8V6a4 4 0 0 1 8 0v2"/></>,
   };
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }

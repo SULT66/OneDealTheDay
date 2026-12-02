@@ -9,7 +9,7 @@ import { DeliaTrigger } from "@/components/delia/DeliaTrigger";
 import { LiveDropSignup } from "@/components/site/LiveDropSignup";
 import { analyticsSessionId, recordLiveDropEvent } from "@/lib/analyticsSession";
 import { PriceBoard } from "./PriceBoard";
-import { ODDLiveChannel } from "./ODDLiveChannel";
+import { useODDLiveSource } from "./ODDLiveSession";
 import { useCopy } from "@/components/site/CopyProvider";
 
 /**
@@ -111,6 +111,7 @@ export function LiveDropPanel({
   serverChecked?: boolean;
 }) {
   const tr = useCopy();
+  const setLiveSource = useODDLiveSource();
   const [drop, setDrop] = useState<LiveDropView | null>(initialDrop);
   const [tv, setTv] = useState<LiveTvStatus | null>(initialTv);
   const [showLocalTime, setShowLocalTime] = useState(false);
@@ -174,6 +175,8 @@ export function LiveDropPanel({
    */
   const legacyOnAir = drop?.state === "waiting" || drop?.state === "live";
   const tvVisible = Boolean(!legacyOnAir && tvEmbedUrl && tv);
+  const liveSource = tvVisible && tv?.state === "live" ? tvEmbedUrl ?? null : null;
+  useEffect(() => setLiveSource(liveSource), [liveSource, setLiveSource]);
   const reported = useRef(new Set<string>());
   useEffect(() => {
     if (!drop || tvVisible) return;
@@ -269,7 +272,7 @@ export function LiveDropPanel({
   }, []);
 
   if (tvVisible && tv) {
-    if (tv.state === "live") return <ODDLiveChannel market={market} embedUrl={tvEmbedUrl} />;
+    if (tv.state === "live") return null;
     return (
       <Frame>
         <div role="status">

@@ -9,6 +9,7 @@ import { DeliaProvider } from "@/components/delia/DeliaContext";
 import { ClickAttribution } from "@/components/site/ClickAttribution";
 import { PageViews } from "@/components/site/PageViews";
 import { LiveDropBar } from "@/components/live/LiveDropBar";
+import { ODDLiveSession } from "@/components/live/ODDLiveSession";
 import { CopyProvider } from "@/components/site/CopyProvider";
 import { NavigationProgress } from "@/components/site/NavigationProgress";
 
@@ -47,7 +48,7 @@ export default async function MarketLayout({
         <div className="mx-auto max-w-7xl px-5 py-3 sm:px-8">
           <AffiliateNotice market={market} language={language} />
         </div>
-        {children}
+        <ODDLiveSession market={market}>{children}</ODDLiveSession>
       </main>
       <Suspense fallback={null}><Footer market={market} /></Suspense>
     </DeliaProvider>
