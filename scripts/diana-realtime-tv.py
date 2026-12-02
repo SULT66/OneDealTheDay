@@ -21,6 +21,7 @@ FRAME_SAMPLES = 48000 // FPS
 PCM_BYTES = FRAME_SAMPLES * 2
 TIMER_SECONDS = 4
 START_BUFFER = 30
+PREFILL_FRAMES = 75
 
 
 @contextmanager
@@ -113,7 +114,7 @@ def generate_timer(synthesize, scripted, work, seconds):
     return fitted, caption
 
 
-def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, start, end, wire):
+def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, duration, send):
     heard_frames = 0
     halfway = sum(count for _, count in speech) / FRAME_SAMPLES / 2
     timer = None
@@ -134,26 +135,70 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
                 if offset < round(fraction * total):
                     apply(frame)
                     break
-            wire.sendall(helper.HEADER.pack(width, height, 3) + pcm)
-            wire.sendall(memoryview(frame).cast("B"))
+            send(helper.HEADER.pack(width, height, 3) + pcm, memoryview(frame).cast("B"))
 
         render_phrase(helper, runtime, wav, label, send_pair)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         for index, ((wav, count), caption) in enumerate(zip(speech, phrases, strict=True)):
             if timer is None and heard_frames + count / FRAME_SAMPLES >= halfway:
-                # Estimate the timestamp of this cue on the shared broadcast clock.
-                cue_at = start + (heard_frames + count / FRAME_SAMPLES) / FPS
-                timer = executor.submit(generate_timer, synthesize, scripted, timer_dir, end - cue_at)
+                cue_offset = (heard_frames + count / FRAME_SAMPLES) / FPS
+                timer = executor.submit(generate_timer, synthesize, scripted, timer_dir, duration - cue_offset)
                 print("REALTIME_TIMER_REQUEST", flush=True)
-            send_phrase(wav, caption, f"live_{index}")
+            send_phrase(wav, caption, "cold" if index == 0 else f"live_{index}")
             heard_frames += count // FRAME_SAMPLES
             if timer is not None and not inserted and (timer.done() or index == len(speech) - 1):
                 wav, caption = timer.result()
                 send_phrase(wav, caption, "live_timer")
                 inserted = True
                 print("REALTIME_TIMER_SENT", flush=True)
-    wire.sendall(helper.HEADER.pack(0, 0, 0))
+    send(helper.HEADER.pack(0, 0, 0), b"")
+
+
+@contextmanager
+def buffered_show(render):
+    """Start the actual script and wait for frames before the site sets airtime."""
+    frames = queue.Queue(maxsize=PREFILL_FRAMES)
+    ready = threading.Event()
+    stopping = threading.Event()
+
+    def send(header, pixels):
+        while not stopping.is_set():
+            try:
+                frames.put((header, pixels), timeout=0.2)
+                if frames.full() or not pixels:
+                    ready.set()
+                return
+            except queue.Full:
+                continue
+        raise RuntimeError("REALTIME_RENDER_CANCELLED")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        job = executor.submit(render, send)
+        try:
+            while not ready.wait(0.2):
+                if job.done():
+                    job.result()
+                    raise RuntimeError("REALTIME_RENDER_NO_FRAMES")
+
+            def publish(wire):
+                while True:
+                    try:
+                        header, pixels = frames.get(timeout=0.2)
+                    except queue.Empty:
+                        if job.done():
+                            job.result()
+                            raise RuntimeError("REALTIME_RENDER_NO_END_MARKER")
+                        continue
+                    wire.sendall(header)
+                    if not pixels:
+                        job.result()
+                        return
+                    wire.sendall(pixels)
+
+            yield publish
+        finally:
+            stopping.set()
 
 
 def await_release(post, base, key, show_id, scripted, process):
@@ -208,41 +253,45 @@ def prepare_realtime(worker, base, key, response):
             speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, target_ms - TIMER_SECONDS * 1000)
             python = helper.ROOT / ".venv-tensorrt-test/bin/python"
             with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener:
-                render_phrase(helper, runtime, speech[0][0], "cold")
-                if response.get("hold_for_release"):
-                    scripted.retry_script_request(
+                def render(send):
+                    render_show(helper, runtime, speech, phrases, worker["synthesize_azure"],
+                                scripted, work, target_ms / 1000, send)
+
+                with buffered_show(render) as publish:
+                    print("REALTIME_PREFILL_READY", show_id, flush=True)
+                    if response.get("hold_for_release"):
+                        scripted.retry_script_request(
+                            lambda: post(base, "/api/odd-tv/worker/prepared", key,
+                                         {**lease, "presentation_duration_ms": target_ms, "hold_for_release": True}),
+                            "REALTIME_HOLD_RETRY", show_id,
+                        )
+                        print("REALTIME_READY_FOR_RELEASE", show_id, flush=True)
+                        token = await_release(post, base, key, show_id, scripted, runtime[2])
+                        if token is None:
+                            return
+                        lease["lease_token"] = token
+                    sock = work / "tv.sock"
+                    listener.bind(str(sock))
+                    listener.listen(1)
+                    timing = scripted.retry_script_request(
                         lambda: post(base, "/api/odd-tv/worker/prepared", key,
-                                     {**lease, "presentation_duration_ms": target_ms, "hold_for_release": True}),
-                        "REALTIME_HOLD_RETRY", show_id,
+                                     {**lease, "presentation_duration_ms": target_ms}),
+                        "REALTIME_PREPARE_RETRY", show_id,
                     )
-                    print("REALTIME_READY_FOR_RELEASE", show_id, flush=True)
-                    token = await_release(post, base, key, show_id, scripted, runtime[2])
-                    if token is None:
-                        return
-                    lease["lease_token"] = token
-                sock = work / "tv.sock"
-                listener.bind(str(sock))
-                listener.listen(1)
-                timing = scripted.retry_script_request(
-                    lambda: post(base, "/api/odd-tv/worker/prepared", key,
-                                 {**lease, "presentation_duration_ms": target_ms}),
-                    "REALTIME_PREPARE_RETRY", show_id,
-                )
-                public_timing_set = True
-                start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
-                end = datetime.fromisoformat(timing["end_at"].replace("Z", "+00:00")).timestamp()
-                staging = work / "job.json"
-                staging.write_text(json.dumps({
-                    **lease, "scripted_show": show_id, "question_id": None, "raw_socket": str(sock),
-                    "play_after": start, "lease_expires_at": end, "frame_count": target_ms * FPS // 1000,
-                }))
-                staging.replace(pending)
-                listener.settimeout(max(1, start + 10 - time.time()))
-                with listener.accept()[0] as wire:
-                    wire.settimeout(12)
-                    render_show(helper, runtime, speech, phrases, worker["synthesize_azure"], scripted,
-                                work, start, end, wire)
-                print("REALTIME_PRESENTATION_SENT", show_id, flush=True)
+                    public_timing_set = True
+                    start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
+                    end = datetime.fromisoformat(timing["end_at"].replace("Z", "+00:00")).timestamp()
+                    staging = work / "job.json"
+                    staging.write_text(json.dumps({
+                        **lease, "scripted_show": show_id, "question_id": None, "raw_socket": str(sock),
+                        "play_after": start, "lease_expires_at": end, "frame_count": target_ms * FPS // 1000,
+                    }))
+                    staging.replace(pending)
+                    listener.settimeout(max(1, start + 10 - time.time()))
+                    with listener.accept()[0] as wire:
+                        wire.settimeout(12)
+                        publish(wire)
+                    print("REALTIME_PRESENTATION_SENT", show_id, flush=True)
     except Exception as error:
         try:
             post(base, "/api/odd-tv/worker/ack", key, {**lease, "aired": False,
