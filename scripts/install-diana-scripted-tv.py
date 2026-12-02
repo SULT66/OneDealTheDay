@@ -505,10 +505,10 @@ def scripted_caption_overlays(width, height, text):
     from PIL import Image, ImageDraw, ImageFont
     import numpy as np
 
-    lines = textwrap.wrap(" ".join(text.split()), width=40)
+    lines = textwrap.wrap(" ".join(text.split()), width=48)
     if not lines:
         return
-    size = max(12, round(min(width * 0.024, height * 0.045)))
+    size = max(12, round(min(width * 0.017, height * 0.032)))
     try:
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
     except OSError:
@@ -517,7 +517,7 @@ def scripted_caption_overlays(width, height, text):
     weight = sum(map(len, cues))
     cumulative = 0
     pad = size // 3
-    dimmed = (np.arange(256) * 0.22).astype(np.uint8)
+    dimmed = (np.arange(256) * 0.34).astype(np.uint8)
     for cue in cues:
         cumulative += len(cue)
         layer = Image.new("L", (width, height))
@@ -528,7 +528,7 @@ def scripted_caption_overlays(width, height, text):
         box_width = min(width, cue_width + 2 * pad)
         box_height = cue_height + 2 * pad
         x = (width - box_width) // 2
-        y = max(0, round(height * 0.83) - box_height)
+        y = max(0, round(height * 0.87) - box_height)
         draw.multiline_text(((width - cue_width) // 2 - bounds[0], y + pad - bounds[1]),
                             cue, fill=255, font=font, spacing=4, align="center")
         mask = np.asarray(layer)[y:y + box_height, x:x + box_width]
@@ -588,8 +588,27 @@ def patch_rendered_speech(player):
 
 
 def patch_realtime_player(player):
+    # The producer queues a raw stream only after the server accepts its lease.
+    # Rechecking over HTTP here can miss the local socket deadline during a 502.
+    gate = '            if info.get("scripted_show"):\n                if time.time()+7<float(info.get("play_after",0)):\n'
+    clip_gate = gate.replace('if info.get("scripted_show"):', 'if info.get("scripted_show") and not info.get("raw_socket"):')
+    if clip_gate not in player:
+        if player.count(gate) != 1:
+            raise SystemExit("Unexpected Diana scripted playback check. No files changed.")
+        player = player.replace(gate, clip_gate, 1)
+
+    raw_gate = '            if info.get("raw_socket"):\n                if time.time()>float(info["lease_expires_at"]):'
+    scheduled_gate = '            if info.get("raw_socket"):\n                if time.time()+7<float(info.get("play_after",0)):\n                    continue\n                if time.time()>float(info["lease_expires_at"]):'
     if "from odd_live_realtime import LiveFrames" in player:
-        return player
+        if scheduled_gate not in player:
+            if player.count(raw_gate) != 1:
+                raise SystemExit("Unexpected Diana raw playback check. No files changed.")
+            player = player.replace(raw_gate, scheduled_gate, 1)
+        return player.replace(
+            'frame,segment=first,b"\\0"*AUDIO_BYTES_PER_FRAME',
+            'frame,segment=frames.last_frame,b"\\0"*AUDIO_BYTES_PER_FRAME',
+            1,
+        )
 
     def replace(anchor, updated):
         nonlocal player
@@ -597,8 +616,7 @@ def patch_realtime_player(player):
             raise SystemExit(f"Unexpected Diana playback anchor {anchor.strip()!r}. No files changed.")
         player = player.replace(anchor, updated, 1)
 
-    replace('            video=Path(info["video"]).resolve(strict=True)\n', '''            if info.get("raw_socket"):
-                if time.time()>float(info["lease_expires_at"]):
+    replace('            video=Path(info["video"]).resolve(strict=True)\n', scheduled_gate + '''
                     path.rename(path.with_suffix(".expired"))
                     continue
                 socket_path=Path(info["raw_socket"]).resolve(strict=True)
@@ -633,7 +651,7 @@ def patch_realtime_player(player):
                         print("REALTIME_PLAYBACK_FAILED",type(error).__name__,flush=True)
                         current=None
                         speech_started=False
-                        frame,segment=first,b"\\0"*AUDIO_BYTES_PER_FRAME
+                        frame,segment=frames.last_frame,b"\\0"*AUDIO_BYTES_PER_FRAME
                     frame_count+=1
                     total=int(info["frame_count"])
                 else:
