@@ -97,14 +97,14 @@ export function ODDLiveTvExperience({
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
-          {show?.state==="live"&&product&&!compact?(
+          {show?.state==="live"&&product&&(!compact||product.image_url)?(
             <section className={styles.onScreenProduct} aria-label="Featured product">
-              {product.image_url?<img src={product.image_url} alt="" className={styles.onScreenImage}/>:null}
-              <div className={styles.onScreenDetails}>
+              {product.image_url?<img src={product.image_url} alt={product.title} className={styles.onScreenImage}/>:null}
+              {!compact?<div className={styles.onScreenDetails}>
                 <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
                 <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
-              </div>
-              {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
+              </div>:null}
+              {!compact&&product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
             </section>
           ):null}
         </div>
