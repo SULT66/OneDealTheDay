@@ -26,6 +26,7 @@ export function ODDLiveTvExperience({
   onCompactToggle,expanded=false,fullscreen=false,onShowEnd,
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
+  const [standby,setStandby]=useState(false);
   const [viewerCount,setViewerCount]=useState(0);
   const seenShow=useRef(false);
   const endCallback=useRef(onShowEnd);
@@ -34,11 +35,12 @@ export function ODDLiveTvExperience({
   const refresh=useCallback(async()=>{
     const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
     if(!current?.ok)return;
-    const data=(await current.json().catch(()=>null)) as {show?:Show|null}|null;
+    const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean}|null;
     if(!data)return;
-    if(data.show?.state==="live")seenShow.current=true;
-    if(data.show===null&&seenShow.current)endCallback.current?.();
+    if(data.show?.state==="live"||data.standby)seenShow.current=true;
+    if(data.show===null&&!data.standby&&seenShow.current)endCallback.current?.();
     setShow(data.show||null);
+    setStandby(Boolean(data.standby));
     setViewerCount(Number(data.show?.viewer_count)||0);
   },[market]);
 
@@ -92,7 +94,7 @@ export function ODDLiveTvExperience({
         <ODDLiveVideo embedUrl={embedUrl} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
         <div className={styles.onAir}>
           <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
-            <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":"Standby"}
+            <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
           </span>
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}

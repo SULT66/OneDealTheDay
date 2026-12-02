@@ -68,6 +68,7 @@ export type LiveDropView = {
 
 export type LiveTvStatus =
   | { state: "live" }
+  | { state: "standby" }
   | { state: "preparing" | "scheduled"; start_at: string | null };
 
 /* Often while the clock is about to move the page from one state to the next,
@@ -175,7 +176,7 @@ export function LiveDropPanel({
    */
   const legacyOnAir = drop?.state === "waiting" || drop?.state === "live";
   const tvVisible = Boolean(!legacyOnAir && tvEmbedUrl && tv);
-  const liveSource = tvVisible && tv?.state === "live" ? tvEmbedUrl ?? null : null;
+  const liveSource = tvVisible && (tv?.state === "live" || tv?.state === "standby") ? tvEmbedUrl ?? null : null;
   useEffect(() => {
     // The session checks for the end of the show itself. A freshly mounted
     // page can briefly have no status while its first request is in flight.
@@ -276,7 +277,7 @@ export function LiveDropPanel({
   }, []);
 
   if (tvVisible && tv) {
-    if (tv.state === "live") return null;
+    if (tv.state === "live" || tv.state === "standby") return null;
     return (
       <Frame>
         <div role="status">
