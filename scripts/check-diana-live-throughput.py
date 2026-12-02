@@ -22,21 +22,34 @@ HOST = ROOT / "output" / "odd-live-host"
 HEADER = struct.Struct("!III")
 
 RAW_ENCODER = '''
+from concurrent.futures import ThreadPoolExecutor as _RawGPUExecutor
+
+# The raw renderer handles one job at a time. Keep that job's GPU work on
+# the same thread across phrases so warmed GPU-library state is reusable.
+_raw_gpu_executor = _RawGPUExecutor(max_workers=1, thread_name_prefix="odd-live-gpu")
+
+
 def _raw_prefetch_batches(batches):
-    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import suppress
 
     def fetch():
         with torch.no_grad():
             return next(batches, None)
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        pending = executor.submit(fetch)
+    pending = _raw_gpu_executor.submit(fetch)
+    try:
         while True:
             decoded = pending.result()
             if decoded is None:
                 return
-            pending = executor.submit(fetch)
+            pending = _raw_gpu_executor.submit(fetch)
             yield decoded
+    finally:
+        # If a viewer disconnects, drain an already-running batch before
+        # the renderer starts the next request. Preserve the original error.
+        if not pending.cancel():
+            with suppress(Exception):
+                pending.result()
 
 
 def encode_speech_clip(avatar, audio_path, output_path, fps):
