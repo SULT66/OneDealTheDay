@@ -116,11 +116,25 @@ def generate_timer(synthesize, scripted, work, seconds):
     return fitted, caption
 
 
-def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, duration, send):
-    heard_frames = 0
-    halfway = sum(count for _, count in speech) / FRAME_SAMPLES / 2
-    timer = None
-    inserted = False
+def timer_marks(rotation):
+    return (0.5, 0.8, 0.9) if rotation else (0.5,)
+
+
+def timer_cues(speech, duration, marks):
+    cues = {}
+    elapsed = 0
+    next_mark = 0
+    for index, (_, samples) in enumerate(speech):
+        elapsed += samples / (FRAME_SAMPLES * FPS)
+        while next_mark < len(marks) and (elapsed >= marks[next_mark] * duration or index == len(speech) - 1):
+            cues.setdefault(index, []).append((next_mark, duration - elapsed))
+            next_mark += 1
+            elapsed += TIMER_SECONDS
+    return cues
+
+
+def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, duration, send, marks):
+    last_frame = None
 
     def send_phrase(wav, caption, label):
         from functools import lru_cache
@@ -132,28 +146,41 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
 
         # Keep the audio slice paired with the very frame generated from it.
         def send_pair(width, height, pixels, pcm, offset, total):
+            nonlocal last_frame
             frame = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 3).copy()
             for fraction, apply in overlays(width, height):
                 if offset < round(fraction * total):
                     apply(frame)
                     break
-            send(helper.HEADER.pack(width, height, 3) + pcm, memoryview(frame).cast("B"))
+            header = helper.HEADER.pack(width, height, 3)
+            last_frame = (header, memoryview(frame).cast("B"))
+            send(header + pcm, last_frame[1])
 
         render_phrase(helper, runtime, wav, label, send_pair)
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        for index, ((wav, count), caption) in enumerate(zip(speech, phrases, strict=True)):
-            if timer is None and heard_frames + count / FRAME_SAMPLES >= halfway:
-                cue_offset = (heard_frames + count / FRAME_SAMPLES) / FPS
-                timer = executor.submit(generate_timer, synthesize, scripted, timer_dir, duration - cue_offset)
-                print("REALTIME_TIMER_REQUEST", flush=True)
+    cues = timer_cues(speech, duration, marks)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        timers = {}
+        for group in cues.values():
+            for cue, remaining in group:
+                folder = timer_dir / f"timer-{cue}"
+                folder.mkdir()
+                timers[cue] = executor.submit(generate_timer, synthesize, scripted, folder, remaining)
+                print("REALTIME_TIMER_REQUEST", cue+1, flush=True)
+        for index, ((wav, _), caption) in enumerate(zip(speech, phrases, strict=True)):
             send_phrase(wav, caption, "cold" if index == 0 else f"live_{index}")
-            heard_frames += count // FRAME_SAMPLES
-            if timer is not None and not inserted and (timer.done() or index == len(speech) - 1):
-                wav, caption = timer.result()
-                send_phrase(wav, caption, "live_timer")
-                inserted = True
-                print("REALTIME_TIMER_SENT", flush=True)
+            for cue, _ in cues.get(index, ()):
+                try:
+                    wav, caption = timers[cue].result(timeout=2)
+                except Exception as error:
+                    # Keep the reserved airtime and finish this product if TTS fails.
+                    header, pixels = last_frame
+                    for _ in range(TIMER_SECONDS*FPS):
+                        send(header + bytes(PCM_BYTES), pixels)
+                    print("REALTIME_TIMER_SKIPPED", cue+1, type(error).__name__, flush=True)
+                    continue
+                send_phrase(wav, caption, f"live_timer_{cue}")
+                print("REALTIME_TIMER_SENT", cue+1, flush=True)
     send(helper.HEADER.pack(0, 0, 0), b"")
 
 
@@ -308,12 +335,13 @@ def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output,
             return
         text = next_show["script_text"]
         target_ms = next_show["presentation_target_ms"]
+        narration_ms = target_ms - len(timer_marks(True))*TIMER_SECONDS*1000
         phrases = presentation_phrases(scripted, text)
-        if not 2 <= len(phrases) <= 420 or target_ms <= TIMER_SECONDS * 1000:
+        if not 2 <= len(phrases) <= 420 or narration_ms <= 0:
             return
         with TemporaryDirectory(prefix="rotation-prefetch-", dir=output) as directory:
             work = Path(directory)
-            speech = scripted.timed_script(synthesize, phrases, work, target_ms - TIMER_SECONDS * 1000)
+            speech = scripted.timed_script(synthesize, phrases, work, narration_ms)
             if stopping.is_set():
                 return
             staged = work / "ready"
@@ -321,7 +349,7 @@ def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output,
             for index, (wav, _) in enumerate(speech):
                 wav.rename(staged / f"{index}.wav")
             (staged / "speech.json").write_text(json.dumps({
-                "key": speech_key(text, target_ms), "samples": [count for _, count in speech],
+                "key": speech_key(text, narration_ms), "samples": [count for _, count in speech],
             }))
             cache = output / "rotation-next-speech"
             if cache.exists():
@@ -349,23 +377,25 @@ def prepare_realtime(worker, base, key, response):
     text = response["script_text"]
     phrases = presentation_phrases(scripted, text)
     stopping_prefetch = threading.Event()
+    marks = timer_marks(response.get("rotation_prefetch"))
+    narration_ms = target_ms - len(marks)*TIMER_SECONDS*1000
     try:
-        if not 2 <= len(phrases) <= 420 or target_ms <= TIMER_SECONDS * 1000:
+        if not 2 <= len(phrases) <= 420 or narration_ms <= 0:
             raise ValueError("REALTIME_SCRIPT_SEGMENT_LIMIT")
         with TemporaryDirectory(prefix="rt-", dir=output) as root, TemporaryDirectory(prefix="odd-gpu-") as scratch:
             work = Path(root)
             speech = None
             if response.get("rotation_prefetch"):
-                speech = take_prefetched_speech(output / "rotation-next-speech", work, text, target_ms, len(phrases))
+                speech = take_prefetched_speech(output / "rotation-next-speech", work, text, narration_ms, len(phrases))
                 if speech is not None:
                     print("REALTIME_PREFETCHED_SPEECH_USED", show_id, flush=True)
             if speech is None:
-                speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, target_ms - TIMER_SECONDS * 1000)
+                speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, narration_ms)
             python = helper.ROOT / ".venv-tensorrt-test/bin/python"
             with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener:
                 def render(send):
                     render_show(helper, runtime, speech, phrases, worker["synthesize_azure"],
-                                scripted, work, target_ms / 1000, send)
+                                scripted, work, target_ms / 1000, send, marks)
 
                 with buffered_show(render, scratch) as publish:
                     print("REALTIME_PREFILL_READY", show_id, flush=True)

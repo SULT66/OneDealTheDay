@@ -21,12 +21,12 @@ function setup(t) {
       id INTEGER PRIMARY KEY,market TEXT,status TEXT,title TEXT,brand TEXT,
       retailer_name TEXT,description TEXT,current_price REAL,currency TEXT,
       checked_at TEXT,image_url TEXT,affiliate_url TEXT,availability TEXT,
-      original_price REAL,source TEXT,ranking_score REAL,score REAL
+      original_price REAL,source TEXT,ranking_score REAL,score REAL,shipping_summary TEXT,shipping_cost REAL
     )
   `);
   const insert=db.prepare(`INSERT INTO products VALUES(?,'us','published',?,'Fixture',?,
     'A catalog feature description.',29.99,'USD',?,'https://example.com/photo',
-    'https://example.com/buy',?,39.99,'ebay',?,0)`);
+    'https://example.com/buy',?,39.99,'ebay',?,0,'Free shipping',0)`);
   const titles=["Portable Espresso Coffee Maker","Wireless Noise Cancelling Headphones",
     "Stainless Steel Mixing Bowl","Rechargeable Camping Lantern","Portable Air Pump Compressor",
     "Adjustable Laptop Desk Stand","Cordless Pet Hair Vacuum","Ceramic Nonstick Frying Pan",
@@ -65,6 +65,8 @@ test("rotation is opt-in, prepares ten unique eligible products, and repeats sav
   await runner();
   const first=db.prepare("SELECT * FROM odd_tv_shows").get();
   assert.match(first.script_text,/\$29\.99.*\$39\.99/s);
+  assert.match(first.script_text,/\$10\.00 less at our last check/);
+  assert.match(first.script_text,/showed a free shipping option/);
   assert.equal(first.script_target_minutes,10);
   assert.equal(tv.presentationTargetMs(first),600000);
   assert.deepEqual(rotation.position(db,first.id),{product_index:1,product_count:10});
@@ -113,6 +115,7 @@ test("a failed presentation is retired and the rotation continues without a fres
   const first=db.prepare("SELECT * FROM odd_tv_shows WHERE status='live'").get();
   assert.match(first.script_text,/check the price and availability/);
   assert.doesNotMatch(first.script_text,/\$29\.99/);
+  assert.doesNotMatch(first.script_text,/free shipping/);
   db.prepare("UPDATE odd_tv_shows SET script_error='render_failed' WHERE id=?").run(first.id);
   await runner();
   const next=db.prepare("SELECT * FROM odd_tv_shows WHERE status='live'").get();

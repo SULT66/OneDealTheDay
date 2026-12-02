@@ -4,7 +4,7 @@ const ROTATION_WORDS_PER_MINUTE=160;
 const SCRIPT_STYLE_VERSION=2;
 
 async function generateScript(product,presentationMinutes,{includeOfferReadout=false}={}) {
-  const words=Math.round(presentationMinutes*(includeOfferReadout?ROTATION_WORDS_PER_MINUTE:150))-(includeOfferReadout?25:0);
+  const words=Math.round(presentationMinutes*(includeOfferReadout?ROTATION_WORDS_PER_MINUTE:150))-(includeOfferReadout?60:0);
   const OpenAI=require("openai");
   const client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
   const answer=await client.responses.create({
