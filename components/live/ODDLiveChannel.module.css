@@ -16,6 +16,7 @@
 .liveBadge,.offlineBadge { display:inline-flex; align-items:center; gap:clamp(4px,.64cqw,10px); padding:clamp(3px,.42cqw,8px) clamp(6px,.9cqw,15px); border-radius:4px; background:#191c19ef; color:white; font-size:clamp(9px,1.35cqw,22px); font-weight:850; line-height:1.15; letter-spacing:.1em; }
 .liveBadge { background:#bd1424; color:#fff; }
 .statusDot { width:clamp(5px,.55cqw,10px); aspect-ratio:1; border-radius:50%; background:currentColor; }
+.productPosition { padding:3px 7px; border-radius:4px; background:#191c19ef; color:white; font-size:clamp(9px,1.12cqw,16px); font-weight:750; }
 .liveBadge .statusDot { animation:liveSignal 1.8s ease-out infinite; }
 .clockGroup { display:grid; width:100%; gap:3px; }
 .liveClock,.countdown { display:flex; align-items:center; justify-content:space-between; gap:6px; width:100%; padding:clamp(4px,.7cqw,8px) clamp(8px,1cqw,13px); border-radius:4px; background:#191c19f5; color:white; white-space:nowrap; box-shadow:0 3px 10px #0004; }

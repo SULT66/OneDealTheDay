@@ -15,6 +15,7 @@ type Show = {
   show_id:number;state:string;product_index:number;product_count:number;
   start_at:string;end_at:string;server_now?:string;seconds_remaining:number;viewer_count:number;
   product:Product|null;
+  rotation?:{product_index:number;product_count:number}|null;
 };
 type Props = {
   embedUrl:string;market:string;compact?:boolean;
@@ -27,6 +28,7 @@ export function ODDLiveTvExperience({
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
   const [standby,setStandby]=useState(false);
+  const [reconnecting,setReconnecting]=useState(false);
   const [viewerCount,setViewerCount]=useState(0);
   const seenShow=useRef(false);
   const endCallback=useRef(onShowEnd);
@@ -34,13 +36,14 @@ export function ODDLiveTvExperience({
 
   const refresh=useCallback(async()=>{
     const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
-    if(!current?.ok)return;
-    const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean}|null;
+    if(!current?.ok){if(seenShow.current)setReconnecting(true);return;}
+    const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean;reconnecting?:boolean}|null;
     if(!data)return;
     if(data.show?.state==="live"||data.standby)seenShow.current=true;
     if(data.show===null&&!data.standby&&seenShow.current)endCallback.current?.();
     setShow(data.show||null);
     setStandby(Boolean(data.standby));
+    setReconnecting(Boolean(data.reconnecting));
     setViewerCount(Number(data.show?.viewer_count)||0);
   },[market]);
 
@@ -91,11 +94,12 @@ export function ODDLiveTvExperience({
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={styles.stage}>
-        <ODDLiveVideo embedUrl={embedUrl} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
+        <ODDLiveVideo embedUrl={embedUrl} reconnecting={reconnecting} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
         <div className={styles.onAir}>
           <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
-            <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
+            <span className={styles.statusDot} aria-hidden="true"/>{reconnecting?"Reconnecting…":show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
           </span>
+          {show?.state==="live"&&show.rotation?<span className={styles.productPosition}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>:null}
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}

@@ -1217,7 +1217,7 @@ app.get("/api/live/current", (req, res) => {
   const presented = presentDrop(drop, now, { earlyAccessSeconds });
   let tv=oddTvEnabled&&process.env.ODD_LIVE_EMBED_URL
     ? oddTv.publicChannelStatus(db,selectedMarket.code,now) : null;
-  if(oddTvEnabled&&process.env.ODD_LIVE_EMBED_URL&&tv?.state!=="live"&&rotationOnAir(selectedMarket.code,now))
+  if(oddTvEnabled&&process.env.ODD_LIVE_EMBED_URL&&tv?.state!=="live"&&oddTvRotation.playback(db,selectedMarket.code,now).standby)
     tv={state:"standby"};
   res.set("Cache-Control", "no-store").json({
     drop: presented ? {
@@ -4126,11 +4126,7 @@ const runOddTvRotation=oddTvRotation.createRunner({db,generateScript:generateOdd
 function tickOddTvRotation(){
   void runOddTvRotation().catch(error=>console.warn("[odd-tv] rotation tick failed",error.name));
 }
-function rotationOnAir(marketCode,now){
-  const broadcast=oddTv.getBroadcastControl(db,now);
-  return broadcast.desired_state==="running"&&broadcast.actual_state==="running"&&oddTvRotation.active(db,marketCode);
-}
-if(oddTvEnabled)cron.schedule("*/10 * * * * *",tickOddTvRotation);
+if(oddTvEnabled)cron.schedule("*/3 * * * * *",tickOddTvRotation);
 // Keep delivery acknowledgements valid for the full one-hour show. A queued
 // clip releases the render slot but retains its token until playback is proven.
 const oddTvLeases=require("./oddLiveQueue").createProducerLeases({ttlMs:2*60*60*1000});
@@ -4142,7 +4138,11 @@ app.get("/api/odd-tv/live",(req,res)=>{
   if(!oddTvEnabled)return res.json({show:null});
   const marketCode=normalizeMarket(req.query?.market)||"us";
   const now=Date.now();
-  return res.json({show:oddTv.publicShow(db,marketCode,now),standby:rotationOnAir(marketCode,now)});
+  const show=oddTv.publicShow(db,marketCode,now);
+  return res.json({
+    show:show?{...show,rotation:oddTvRotation.position(db,show.show_id)}:null,
+    ...oddTvRotation.playback(db,marketCode,now),
+  });
 });
 app.post("/api/odd-tv/viewers",(req,res)=>{
   res.set("Cache-Control","no-store");
@@ -4291,6 +4291,7 @@ app.get("/api/admin/odd-tv/broadcast/status",admin,(req,res)=>{
   const rotation=oddTvRotation.control(db);
   return res.json({...oddTv.getBroadcastControl(db,now),rotation:oddTvRotation.status(db,rotationTimezone(rotation.market),now),show:show?{
     id:show.id,start_at:show.start_at,end_at:show.end_at,
+    rotation:oddTvRotation.position(db,show.id),
     scheduled_at:show.scheduled_at,
     script:show.script_text,
     products:JSON.parse(show.product_ids).map(id=>{
@@ -4395,6 +4396,7 @@ app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
         presentation_target_ms:oddTv.presentationTargetMs(show),
         hold_for_release:Boolean(show.manual_start),
         reuse_prepared_clips:!show.manual_start&&Boolean(show.prepared_duration_ms),
+        rotation_prefetch:Boolean(oddTvRotation.position(db,show.id)),
         // The Diana worker treats an empty slot list as one uninterrupted timed script.
         adaptive_slots:show.presentation_only||show.adaptive_qna?[]:null,
         script_text:show.script_text,lease_token:lease.token,lease_expires_at:new Date(lease.expiresAt).toISOString()};
@@ -4430,6 +4432,12 @@ app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
     console.error("[odd-tv] turn preparation failed",error.message);
     return res.status(503).json({error:"Unable to prepare presenter turn."});
   }
+});
+app.post("/api/odd-tv/worker/rotation-next",oddWorkerAuth,(req,res)=>{
+  res.set("Cache-Control","no-store");
+  const id=Number(req.body?.show_id);
+  if(!oddTvEnabled||!Number.isSafeInteger(id)||id<=0)return res.json({next:null});
+  return res.json({next:oddTvRotation.nextSpeech(db,id)});
 });
 app.post("/api/odd-tv/worker/prepared",oddWorkerAuth,(req,res)=>{
   res.set("Cache-Control","no-store");

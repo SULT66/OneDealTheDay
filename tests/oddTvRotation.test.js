@@ -67,15 +67,19 @@ test("rotation is opt-in, prepares ten unique eligible products, and repeats sav
   assert.match(first.script_text,/\$29\.99.*\$39\.99/s);
   assert.equal(first.script_target_minutes,10);
   assert.equal(tv.presentationTargetMs(first),600000);
+  assert.deepEqual(rotation.position(db,first.id),{product_index:1,product_count:10});
   assert.equal(tv.getBroadcastControl(db,start+10000).desired_state,"running");
   for(let i=0;i<12;i++)await runner();
   assert.equal(calls(),10);
   assert.equal(rotation.status(db,timezone,start).scripted,10);
+  const prefetched=rotation.nextSpeech(db,first.id,start+10000);
+  assert.equal(prefetched.presentation_target_ms,600000);
   const endShow=db.prepare("UPDATE odd_tv_shows SET status='ended' WHERE status='live'");
   for(let count=1;count<=10;count++){
     endShow.run();
     at(start+10000+count*1000);
     await runner();
+    if(count===1)assert.equal(db.prepare("SELECT script_text FROM odd_tv_shows WHERE status='live'").get().script_text,prefetched.script_text);
   }
   const items=db.prepare("SELECT product_id FROM odd_tv_rotation_airings ORDER BY show_id").all().map(x=>x.product_id);
   assert.equal(new Set(items.slice(0,10)).size,10);
@@ -83,8 +87,20 @@ test("rotation is opt-in, prepares ten unique eligible products, and repeats sav
   assert.equal(calls(),10);
   assert.ok(!items.includes(15));
   rotation.toggle(db,{enabled:false,now:start+25000});
+  assert.deepEqual(rotation.playback(db,"us",start+25000),{standby:false,reconnecting:false});
   assert.equal(tv.getBroadcastControl(db,start+25000).desired_state,"stopped");
   assert.equal(db.prepare("SELECT 1 FROM odd_tv_shows WHERE status='live'").get(),undefined);
+});
+
+test("a stale controller heartbeat keeps rotation visible while reconnecting",t=>{
+  const {db,at}=setup(t);
+  at(start);
+  rotation.toggle(db,{enabled:true,market:"us",now:start});
+  assert.deepEqual(rotation.playback(db,"us",start),{standby:true,reconnecting:false});
+  assert.deepEqual(rotation.playback(db,"us",start+31000),{standby:true,reconnecting:true});
+  assert.deepEqual(rotation.playback(db,"ca",start+31000),{standby:false,reconnecting:false});
+  at(start+32000);
+  assert.deepEqual(rotation.playback(db,"us",start+32000),{standby:true,reconnecting:false});
 });
 
 test("a failed presentation is retired and the rotation continues without a fresh price claim",async t=>{

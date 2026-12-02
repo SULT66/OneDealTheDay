@@ -5,16 +5,25 @@ import type Hls from "hls.js";
 import styles from "./ODDLiveChannel.module.css";
 
 /** Own the video element so landscape framing and audio controls stay usable. */
-export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
+export function ODDLiveVideo({ embedUrl, children, fallbackControls, reconnecting = false }: {
   embedUrl: string;
   children: ReactNode;
   fallbackControls?: ReactNode;
+  reconnecting?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [fallback, setFallback] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [ready, setReady] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [fallbackEpoch, setFallbackEpoch] = useState(0);
+  const wasReconnecting = useRef(false);
+
+  useEffect(() => {
+    if (fallback && wasReconnecting.current && !reconnecting)
+      setFallbackEpoch(epoch => epoch + 1);
+    wasReconnecting.current = reconnecting;
+  }, [fallback, reconnecting]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -100,6 +109,7 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls }: {
     source.searchParams.set("muted","false");
     source.searchParams.set("disablepictureinpicture","true");
     return <><iframe
+      key={fallbackEpoch}
       src={source.toString()}
       title="ODD Live shopping television stream"
       allow="autoplay; fullscreen 'none'; picture-in-picture 'none'"
