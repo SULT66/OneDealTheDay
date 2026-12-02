@@ -1,0 +1,109 @@
+"use strict";
+
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const Database=require("better-sqlite3");
+
+process.env.EBAY_CLIENT_ID="fixture";
+process.env.EBAY_CLIENT_SECRET="fixture";
+process.env.EBAY_CAMPAIGN_ID="1234567890";
+process.env.PUBLIC_PRODUCT_SOURCES="ebay";
+const tv=require("../src/oddTvChannel");
+const rotation=require("../src/oddTvRotation");
+const start=Date.parse("2026-12-02T20:00:00Z");
+const timezone="America/New_York";
+
+function setup(t) {
+  const db=new Database(":memory:");
+  t.after(()=>db.close());
+  db.exec(`
+    CREATE TABLE products(
+      id INTEGER PRIMARY KEY,market TEXT,status TEXT,title TEXT,brand TEXT,
+      retailer_name TEXT,description TEXT,current_price REAL,currency TEXT,
+      checked_at TEXT,image_url TEXT,affiliate_url TEXT,availability TEXT,
+      original_price REAL,source TEXT,ranking_score REAL,score REAL
+    )
+  `);
+  const insert=db.prepare(`INSERT INTO products VALUES(?,'us','published',?,'Fixture',?,
+    'A catalog feature description.',29.99,'USD',?,'https://example.com/photo',
+    'https://example.com/buy',?,39.99,'ebay',?,0)`);
+  const titles=["Portable Espresso Coffee Maker","Wireless Noise Cancelling Headphones",
+    "Stainless Steel Mixing Bowl","Rechargeable Camping Lantern","Portable Air Pump Compressor",
+    "Adjustable Laptop Desk Stand","Cordless Pet Hair Vacuum","Ceramic Nonstick Frying Pan",
+    "Waterproof Outdoor Hiking Backpack","Mechanical USB Gaming Keyboard","Digital Kitchen Food Scale",
+    "Automatic Plant Watering System","Compact Smart Home Projector","Electric Kettle Temperature Control",
+    "Rechargeable Electric Toothbrush"];
+  titles.forEach((title,index)=>insert.run(index+1,title,"Store "+(index%3),new Date(start).toISOString(),
+    index===14?"out of stock":"in stock",100-index));
+  tv.init(db);
+  rotation.init(db);
+  let now=start;
+  let calls=0;
+  const clock=()=>now;
+  const runner=rotation.createRunner({db,clock,timezoneFor:()=>timezone,generateScript:async()=>{
+    calls++;
+    return "An example product introduction with concrete buyer considerations.\n\nTap Shop this find.";
+  }});
+  function at(time){
+    now=time;
+    tv.updateBroadcastHeartbeat(db,{state:"running"},now);
+  }
+  return {db,runner,at,calls:()=>calls};
+}
+
+test("rotation is opt-in, prepares ten unique eligible products, and repeats saved scripts",async t=>{
+  const {db,runner,at,calls}=setup(t);
+  at(start);
+  await runner();
+  assert.equal(calls(),0);
+  rotation.toggle(db,{enabled:true,market:"us",now:start});
+  await runner();
+  assert.equal(calls(),1);
+  assert.equal(rotation.status(db,timezone,start).selected,10);
+  at(start+10000);
+  await runner();
+  const first=db.prepare("SELECT * FROM odd_tv_shows").get();
+  assert.match(first.script_text,/\$29\.99.*\$39\.99/s);
+  assert.equal(first.script_target_minutes,3);
+  assert.equal(tv.getBroadcastControl(db,start+10000).desired_state,"running");
+  for(let i=0;i<12;i++)await runner();
+  assert.equal(calls(),10);
+  assert.equal(rotation.status(db,timezone,start).scripted,10);
+  const endShow=db.prepare("UPDATE odd_tv_shows SET status='ended' WHERE status='live'");
+  for(let count=1;count<=10;count++){
+    endShow.run();
+    at(start+10000+count*1000);
+    await runner();
+  }
+  const items=db.prepare("SELECT product_id FROM odd_tv_rotation_airings ORDER BY show_id").all().map(x=>x.product_id);
+  assert.equal(new Set(items.slice(0,10)).size,10);
+  assert.equal(items[0],items[10]);
+  assert.equal(calls(),10);
+  assert.ok(!items.includes(15));
+  rotation.toggle(db,{enabled:false,now:start+25000});
+  assert.equal(tv.getBroadcastControl(db,start+25000).desired_state,"stopped");
+  assert.equal(db.prepare("SELECT 1 FROM odd_tv_shows WHERE status='live'").get(),undefined);
+});
+
+test("a failed presentation is retired and the rotation continues without a fresh price claim",async t=>{
+  const {db,runner,at}=setup(t);
+  const later=start+61*60000;
+  at(later);
+  rotation.toggle(db,{enabled:true,market:"us",now:later});
+  await runner();
+  await runner();
+  const first=db.prepare("SELECT * FROM odd_tv_shows WHERE status='live'").get();
+  assert.match(first.script_text,/check the price and availability/);
+  assert.doesNotMatch(first.script_text,/\$29\.99/);
+  db.prepare("UPDATE odd_tv_shows SET script_error='render_failed' WHERE id=?").run(first.id);
+  await runner();
+  const next=db.prepare("SELECT * FROM odd_tv_shows WHERE status='live'").get();
+  assert.notEqual(next.id,first.id);
+  assert.notEqual(next.product_ids,first.product_ids);
+  assert.equal(tv.getBroadcastControl(db,later).desired_state,"running");
+});
+
+test("rotation uses the selected market's calendar day",()=>{
+  assert.equal(rotation.dayInMarket(Date.parse("2026-12-03T03:30:00Z"),timezone),"2026-12-02");
+  assert.equal(rotation.dayInMarket(Date.parse("2026-12-03T05:30:00Z"),timezone),"2026-12-03");
+});

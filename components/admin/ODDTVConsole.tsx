@@ -9,6 +9,7 @@ type BroadcastStatus={
   controller_online:boolean;
   last_seen:string|null;
   detail:string;
+  rotation?:{enabled:boolean;market:string|null;day:string;selected:number;scripted:number;daily_products:number;segment_minutes:number;detail:string};
   show?:{id:number;start_at:string;end_at:string|null;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;phase:"rendering"|"ready"|"starting"|"scheduled"|"live"|"error"}|null;
 };
 
@@ -147,7 +148,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       });
       const result=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(result.error||"Could not change broadcast state.");
-      setBroadcast(result as BroadcastStatus);
+      await refreshBroadcast();
       setNotice(desired_state==="running"
         ?"Start requested. Diana’s control service will launch the stream."
         :"Stop requested. Diana’s control service will stop the stream and end the show.");
@@ -169,6 +170,23 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       setScript(result.script);
     }catch(error){setNotice(error instanceof Error?error.message:"Could not generate the script.");}
     finally{setGenerating(false);}
+  }
+
+  async function setRotation(enabled:boolean) {
+    if(!adminKey)return;
+    setControlBusy(true);setNotice("");
+    try{
+      const response=await fetch("/api/admin/odd-tv/rotation",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","X-Admin-Key":adminKey},
+        body:JSON.stringify({enabled,market}),
+      });
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(data.error||"Could not change automatic rotation.");
+      setNotice(enabled?"Automatic rotation enabled.":"Automatic rotation stopped.");
+      await refreshBroadcast();
+    }catch(error){setNotice(error instanceof Error?error.message:"Could not change automatic rotation.");}
+    finally{setControlBusy(false);}
   }
 
   async function launch(rehearsal=false) {
@@ -285,6 +303,22 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <button type="button" disabled={controlBusy||broadcast?.desired_state==="stopped"} onClick={()=>void setBroadcastState("stopped")} className="rounded-full border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">Stop stream</button>
         </div>
       </div>
+      {broadcast?.rotation?<section aria-label="Automatic rotation" className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border p-4">
+        <div>
+          <h3 className="text-sm font-semibold">Automatic rotation</h3>
+          <p className="mt-1 text-xs text-fg-muted">Up to {broadcast.rotation.daily_products} products per day. {broadcast.rotation.segment_minutes} minutes per product, repeated in a loop.</p>
+          {broadcast.rotation.enabled?<p role="status" className="mt-1 text-xs text-fg-muted">
+            {broadcast.rotation.market?.toUpperCase()} · {broadcast.rotation.scripted}/{broadcast.rotation.selected} scripts ready
+            {!broadcast.controller_online?" · Waiting for Diana":""}
+            {broadcast.rotation.detail?" · "+broadcast.rotation.detail:""}
+          </p>:null}
+        </div>
+        <button type="button" disabled={controlBusy||!adminKey||Boolean(broadcast.show&&!broadcast.rotation.enabled)}
+          onClick={()=>void setRotation(!broadcast.rotation?.enabled)}
+          className="rounded-full border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50">
+          {broadcast.rotation.enabled?"Stop automatic rotation":`Start automatic rotation · ${market.toUpperCase()}`}
+        </button>
+      </section>:null}
       {broadcast?.show?<section aria-label="Current show" className="mt-3 rounded-xl border border-border p-4">
         <h3 className="text-sm font-semibold">Show #{broadcast.show.id}</h3>
         {broadcast.show.products?.length?<p className="mt-1 text-sm text-fg">{broadcast.show.products.map(product=>product.title||`Product #${product.id}`).join(" · ")}</p>:null}
