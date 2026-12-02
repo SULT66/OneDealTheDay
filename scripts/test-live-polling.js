@@ -18,7 +18,7 @@ const context = {
   module:moduleObject,exports:moduleObject.exports,
   require:name => name === 'react' ? react : name === 'react/jsx-runtime' ? {jsx:noop,jsxs:noop} :
     name.includes('CopyProvider') ? {useCopy:() => value => value} :
-    name.includes('LiveBroadcast') ? {useLiveBroadcast:() => ({session:null})} : {},
+    name.includes('ODDLiveSession') ? {useODDLiveSource:() => noop} : {},
   fetch:async url => ({ok:true,json:async () => String(url).includes('/api/me') ? {user:null} : {drop:current,tv}}),
   setTimeout:(callback,ms) => {timers.push({callback,ms});return timers.length;},clearTimeout:noop,
   setInterval:noop,clearInterval:noop,console,
