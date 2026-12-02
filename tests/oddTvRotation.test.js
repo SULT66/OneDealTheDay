@@ -40,7 +40,8 @@ function setup(t) {
   let now=start;
   let calls=0;
   const clock=()=>now;
-  const runner=rotation.createRunner({db,clock,timezoneFor:()=>timezone,generateScript:async()=>{
+  const runner=rotation.createRunner({db,clock,timezoneFor:()=>timezone,generateScript:async(_product,minutes)=>{
+    assert.equal(minutes,10);
     calls++;
     return "An example product introduction with concrete buyer considerations.\n\nTap Shop this find.";
   }});
@@ -64,7 +65,8 @@ test("rotation is opt-in, prepares ten unique eligible products, and repeats sav
   await runner();
   const first=db.prepare("SELECT * FROM odd_tv_shows").get();
   assert.match(first.script_text,/\$29\.99.*\$39\.99/s);
-  assert.equal(first.script_target_minutes,3);
+  assert.equal(first.script_target_minutes,10);
+  assert.equal(tv.presentationTargetMs(first),600000);
   assert.equal(tv.getBroadcastControl(db,start+10000).desired_state,"running");
   for(let i=0;i<12;i++)await runner();
   assert.equal(calls(),10);
@@ -106,4 +108,23 @@ test("a failed presentation is retired and the rotation continues without a fres
 test("rotation uses the selected market's calendar day",()=>{
   assert.equal(rotation.dayInMarket(Date.parse("2026-12-03T03:30:00Z"),timezone),"2026-12-02");
   assert.equal(rotation.dayInMarket(Date.parse("2026-12-03T05:30:00Z"),timezone),"2026-12-03");
+});
+
+test("an existing three-minute script is replaced before starting a ten-minute show",async t=>{
+  const {db,runner,at,calls}=setup(t);
+  at(start);
+  rotation.toggle(db,{enabled:true,market:"us",now:start});
+  db.exec("ALTER TABLE odd_tv_rotation_entries DROP COLUMN script_minutes");
+  db.prepare(`INSERT INTO odd_tv_rotation_entries(market,day,product_id,position,script)
+    VALUES('us','2026-12-02',1,0,?)`).run("Old three-minute presentation.");
+  rotation.init(db);
+  assert.equal(rotation.status(db,timezone,start).scripted,0);
+  await runner();
+  assert.equal(calls(),1);
+  assert.equal(db.prepare("SELECT 1 FROM odd_tv_shows").get(),undefined);
+  assert.equal(rotation.status(db,timezone,start).scripted,1);
+  await runner();
+  const show=db.prepare("SELECT * FROM odd_tv_shows").get();
+  assert.equal(show.script_target_minutes,10);
+  assert.doesNotMatch(show.script_text,/Old three-minute/);
 });
