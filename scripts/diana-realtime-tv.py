@@ -2,15 +2,17 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
+from hashlib import sha256
 import json
 import math
 import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 import threading
 import textwrap
 import time
@@ -21,6 +23,7 @@ FRAME_SAMPLES = 48000 // FPS
 PCM_BYTES = FRAME_SAMPLES * 2
 TIMER_SECONDS = 4
 START_BUFFER = 30
+PREFILL_FRAMES = 12 * FPS
 
 
 @contextmanager
@@ -113,7 +116,7 @@ def generate_timer(synthesize, scripted, work, seconds):
     return fitted, caption
 
 
-def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, start, end, wire):
+def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, duration, send):
     heard_frames = 0
     halfway = sum(count for _, count in speech) / FRAME_SAMPLES / 2
     timer = None
@@ -134,26 +137,106 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
                 if offset < round(fraction * total):
                     apply(frame)
                     break
-            wire.sendall(helper.HEADER.pack(width, height, 3) + pcm)
-            wire.sendall(memoryview(frame).cast("B"))
+            send(helper.HEADER.pack(width, height, 3) + pcm, memoryview(frame).cast("B"))
 
         render_phrase(helper, runtime, wav, label, send_pair)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         for index, ((wav, count), caption) in enumerate(zip(speech, phrases, strict=True)):
             if timer is None and heard_frames + count / FRAME_SAMPLES >= halfway:
-                # Estimate the timestamp of this cue on the shared broadcast clock.
-                cue_at = start + (heard_frames + count / FRAME_SAMPLES) / FPS
-                timer = executor.submit(generate_timer, synthesize, scripted, timer_dir, end - cue_at)
+                cue_offset = (heard_frames + count / FRAME_SAMPLES) / FPS
+                timer = executor.submit(generate_timer, synthesize, scripted, timer_dir, duration - cue_offset)
                 print("REALTIME_TIMER_REQUEST", flush=True)
-            send_phrase(wav, caption, f"live_{index}")
+            send_phrase(wav, caption, "cold" if index == 0 else f"live_{index}")
             heard_frames += count // FRAME_SAMPLES
             if timer is not None and not inserted and (timer.done() or index == len(speech) - 1):
                 wav, caption = timer.result()
                 send_phrase(wav, caption, "live_timer")
                 inserted = True
                 print("REALTIME_TIMER_SENT", flush=True)
-    wire.sendall(helper.HEADER.pack(0, 0, 0))
+    send(helper.HEADER.pack(0, 0, 0), b"")
+
+
+@contextmanager
+def buffered_show(render, directory=None):
+    """Keep bounded frame lookahead on disk while the script is rendered live."""
+    frames = queue.Queue()
+    free = queue.Queue()
+    for slot in range(PREFILL_FRAMES):
+        free.put(slot)
+    ready = threading.Event()
+    stopping = threading.Event()
+    packet_size = None
+    count = 0
+
+    with TemporaryFile(dir=directory) as spool, ThreadPoolExecutor(max_workers=1) as executor:
+        fd = spool.fileno()
+
+        def send(header, pixels):
+            nonlocal count, packet_size
+            if not pixels:
+                frames.put((None, header))
+                ready.set()
+                return
+            if packet_size is None:
+                packet_size = len(pixels)
+            if len(pixels) != packet_size:
+                raise ValueError("REALTIME_FRAME_GEOMETRY_CHANGED")
+            while not stopping.is_set():
+                try:
+                    slot = free.get(timeout=0.2)
+                    break
+                except queue.Empty:
+                    continue
+            else:
+                raise RuntimeError("REALTIME_RENDER_CANCELLED")
+            offset = slot * packet_size
+            pending = memoryview(pixels)
+            while pending:
+                written = os.pwrite(fd, pending, offset)
+                if written <= 0:
+                    raise OSError("REALTIME_BUFFER_WRITE_FAILED")
+                pending = pending[written:]
+                offset += written
+            frames.put((slot, header))
+            count += 1
+            if count == PREFILL_FRAMES:
+                ready.set()
+
+        job = executor.submit(render, send)
+        try:
+            while not ready.wait(0.2):
+                if job.done():
+                    job.result()
+                    raise RuntimeError("REALTIME_RENDER_NO_FRAMES")
+            if job.done():
+                job.result()
+            if count == 0:
+                raise RuntimeError("REALTIME_RENDER_NO_FRAMES")
+
+            def publish(wire):
+                while True:
+                    try:
+                        slot, header = frames.get(timeout=0.2)
+                    except queue.Empty:
+                        if job.done():
+                            job.result()
+                            raise RuntimeError("REALTIME_RENDER_NO_END_MARKER")
+                        continue
+                    if slot is None:
+                        job.result()
+                        wire.sendall(header)
+                        return
+                    pixels = os.pread(fd, packet_size, slot * packet_size)
+                    if len(pixels) != packet_size:
+                        raise EOFError("REALTIME_BUFFER_READ_FAILED")
+                    free.put(slot)
+                    wire.sendall(header)
+                    wire.sendall(pixels)
+
+            yield publish
+        finally:
+            stopping.set()
 
 
 def await_release(post, base, key, show_id, scripted, process):
@@ -182,6 +265,73 @@ def await_release(post, base, key, show_id, scripted, process):
     raise RuntimeError("REALTIME_RENDERER_EXITED_WHILE_READY")
 
 
+def presentation_phrases(scripted, text):
+    combined = scripted.combine_short_sentences(re.split(r"(?<=[.!?])\s+|\n+", text.strip()))
+    return [part for phrase in combined
+            for part in textwrap.wrap(phrase, width=190, break_long_words=False, break_on_hyphens=False)]
+
+
+def speech_key(text, target_ms):
+    return sha256(f"{target_ms}\n{text}".encode()).hexdigest()
+
+
+def take_prefetched_speech(cache, work, text, target_ms, phrase_count):
+    try:
+        metadata = json.loads((cache / "speech.json").read_text())
+        if (metadata["key"] != speech_key(text, target_ms) or
+                len(metadata["samples"]) != phrase_count):
+            return None
+        speech = work / "prefetched"
+        for index, count in enumerate(metadata["samples"]):
+            with wave.open(str(cache / f"{index}.wav"), "rb") as audio:
+                if audio.getnframes() != count or count <= 0:
+                    return None
+        cache.rename(speech)
+        return [(speech / f"{index}.wav", count) for index, count in enumerate(metadata["samples"])]
+    except (OSError, ValueError, KeyError, TypeError, EOFError, wave.Error):
+        return None
+
+
+def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output, stopping):
+    try:
+        for _ in range(8):
+            try:
+                reply = post(base, "/api/odd-tv/worker/rotation-next", key, {"show_id": show_id})
+            except OSError:
+                reply = {}
+            next_show = reply.get("next")
+            if next_show:
+                break
+            if stopping.wait(12):
+                return
+        else:
+            return
+        text = next_show["script_text"]
+        target_ms = next_show["presentation_target_ms"]
+        phrases = presentation_phrases(scripted, text)
+        if not 2 <= len(phrases) <= 420 or target_ms <= TIMER_SECONDS * 1000:
+            return
+        with TemporaryDirectory(prefix="rotation-prefetch-", dir=output) as directory:
+            work = Path(directory)
+            speech = scripted.timed_script(synthesize, phrases, work, target_ms - TIMER_SECONDS * 1000)
+            if stopping.is_set():
+                return
+            staged = work / "ready"
+            staged.mkdir(mode=0o700)
+            for index, (wav, _) in enumerate(speech):
+                wav.rename(staged / f"{index}.wav")
+            (staged / "speech.json").write_text(json.dumps({
+                "key": speech_key(text, target_ms), "samples": [count for _, count in speech],
+            }))
+            cache = output / "rotation-next-speech"
+            if cache.exists():
+                shutil.rmtree(cache)
+            staged.rename(cache)
+            print("REALTIME_NEXT_SPEECH_READY", show_id, flush=True)
+    except Exception as error:
+        print("REALTIME_NEXT_SPEECH_FAILED", show_id, type(error).__name__, flush=True)
+
+
 def prepare_realtime(worker, base, key, response):
     import odd_live_raw_renderer as helper
     import odd_live_scripted as scripted
@@ -196,53 +346,73 @@ def prepare_realtime(worker, base, key, response):
     public_timing_set = False
     pending = ready / f"raw-{show_id}.ready.json"
     ready.mkdir(parents=True, exist_ok=True, mode=0o700)
-    phrases = scripted.combine_short_sentences(re.split(r"(?<=[.!?])\s+|\n+", response["script_text"].strip()))
-    phrases = [part for phrase in phrases
-               for part in textwrap.wrap(phrase, width=190, break_long_words=False,
-                                         break_on_hyphens=False)]
+    text = response["script_text"]
+    phrases = presentation_phrases(scripted, text)
+    stopping_prefetch = threading.Event()
     try:
         if not 2 <= len(phrases) <= 420 or target_ms <= TIMER_SECONDS * 1000:
             raise ValueError("REALTIME_SCRIPT_SEGMENT_LIMIT")
         with TemporaryDirectory(prefix="rt-", dir=output) as root, TemporaryDirectory(prefix="odd-gpu-") as scratch:
             work = Path(root)
-            speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, target_ms - TIMER_SECONDS * 1000)
+            speech = None
+            if response.get("rotation_prefetch"):
+                speech = take_prefetched_speech(output / "rotation-next-speech", work, text, target_ms, len(phrases))
+                if speech is not None:
+                    print("REALTIME_PREFETCHED_SPEECH_USED", show_id, flush=True)
+            if speech is None:
+                speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, target_ms - TIMER_SECONDS * 1000)
             python = helper.ROOT / ".venv-tensorrt-test/bin/python"
             with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener:
-                render_phrase(helper, runtime, speech[0][0], "cold")
-                if response.get("hold_for_release"):
-                    scripted.retry_script_request(
+                def render(send):
+                    render_show(helper, runtime, speech, phrases, worker["synthesize_azure"],
+                                scripted, work, target_ms / 1000, send)
+
+                with buffered_show(render, scratch) as publish:
+                    print("REALTIME_PREFILL_READY", show_id, flush=True)
+                    if response.get("hold_for_release"):
+                        scripted.retry_script_request(
+                            lambda: post(base, "/api/odd-tv/worker/prepared", key,
+                                         {**lease, "presentation_duration_ms": target_ms, "hold_for_release": True}),
+                            "REALTIME_HOLD_RETRY", show_id,
+                        )
+                        print("REALTIME_READY_FOR_RELEASE", show_id, flush=True)
+                        token = await_release(post, base, key, show_id, scripted, runtime[2])
+                        if token is None:
+                            return
+                        lease["lease_token"] = token
+                    sock = work / "tv.sock"
+                    listener.bind(str(sock))
+                    listener.listen(1)
+                    timing = scripted.retry_script_request(
                         lambda: post(base, "/api/odd-tv/worker/prepared", key,
-                                     {**lease, "presentation_duration_ms": target_ms, "hold_for_release": True}),
-                        "REALTIME_HOLD_RETRY", show_id,
+                                     {**lease, "presentation_duration_ms": target_ms}),
+                        "REALTIME_PREPARE_RETRY", show_id,
                     )
-                    print("REALTIME_READY_FOR_RELEASE", show_id, flush=True)
-                    token = await_release(post, base, key, show_id, scripted, runtime[2])
-                    if token is None:
-                        return
-                    lease["lease_token"] = token
-                sock = work / "tv.sock"
-                listener.bind(str(sock))
-                listener.listen(1)
-                timing = scripted.retry_script_request(
-                    lambda: post(base, "/api/odd-tv/worker/prepared", key,
-                                 {**lease, "presentation_duration_ms": target_ms}),
-                    "REALTIME_PREPARE_RETRY", show_id,
-                )
-                public_timing_set = True
-                start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
-                end = datetime.fromisoformat(timing["end_at"].replace("Z", "+00:00")).timestamp()
-                staging = work / "job.json"
-                staging.write_text(json.dumps({
-                    **lease, "scripted_show": show_id, "question_id": None, "raw_socket": str(sock),
-                    "play_after": start, "lease_expires_at": end, "frame_count": target_ms * FPS // 1000,
-                }))
-                staging.replace(pending)
-                listener.settimeout(max(1, start + 10 - time.time()))
-                with listener.accept()[0] as wire:
-                    wire.settimeout(12)
-                    render_show(helper, runtime, speech, phrases, worker["synthesize_azure"], scripted,
-                                work, start, end, wire)
-                print("REALTIME_PRESENTATION_SENT", show_id, flush=True)
+                    public_timing_set = True
+                    start = datetime.fromisoformat(timing["play_after"].replace("Z", "+00:00")).timestamp()
+                    end = datetime.fromisoformat(timing["end_at"].replace("Z", "+00:00")).timestamp()
+                    staging = work / "job.json"
+                    staging.write_text(json.dumps({
+                        **lease, "scripted_show": show_id, "question_id": None, "raw_socket": str(sock),
+                        "play_after": start, "lease_expires_at": end, "frame_count": target_ms * FPS // 1000,
+                    }))
+                    staging.replace(pending)
+                    print("REALTIME_PLAYER_QUEUED", show_id, flush=True)
+                    now = time.time()
+                    listener.settimeout(max(1, min(end, max(start + 10, now + 20)) - now))
+                    try:
+                        wire, _ = listener.accept()
+                    except socket.timeout as error:
+                        raise TimeoutError(f"REALTIME_LOCAL_PLAYER_TIMEOUT show={show_id}") from error
+                    with wire:
+                        print("REALTIME_PLAYER_CONNECTED", show_id, flush=True)
+                        wire.settimeout(12)
+                        if response.get("rotation_prefetch"):
+                            threading.Thread(target=prefetch_next_speech, daemon=True, args=(
+                                post, base, key, show_id, scripted, worker["synthesize_azure"], output, stopping_prefetch,
+                            )).start()
+                        publish(wire)
+                    print("REALTIME_PRESENTATION_SENT", show_id, flush=True)
     except Exception as error:
         try:
             post(base, "/api/odd-tv/worker/ack", key, {**lease, "aired": False,
@@ -253,6 +423,7 @@ def prepare_realtime(worker, base, key, response):
             print("REALTIME_FAILURE_ACK", type(ack_error).__name__, flush=True)
         raise
     finally:
+        stopping_prefetch.set()
         pending.unlink(missing_ok=True)
 
 
@@ -263,8 +434,9 @@ class LiveFrames:
         self.ready = threading.Event()
         self.closed = threading.Event()
         self.error = None
+        self.last_frame = None
         self.wire = socket.socket(socket.AF_UNIX)
-        self.wire.settimeout(4)
+        self.wire.settimeout(15)
         try:
             self.wire.connect(str(path))
         except BaseException:
@@ -291,6 +463,8 @@ class LiveFrames:
                     frame = np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, channels)
                     if frame.shape[:2] != (height, width):
                         frame = compose(frame, width, height)
+                    if offset == 0:
+                        self.last_frame = frame
                     if offset == expected - 1 and HEADER.unpack(read_exact(stream, HEADER.size)) != (0, 0, 0):
                         raise ValueError("REALTIME_MISSING_END_MARKER")
                     while not self.closed.is_set():
@@ -310,9 +484,14 @@ class LiveFrames:
             self.ready.set()
 
     def take(self):
-        if self.error:
-            raise RuntimeError("REALTIME_STREAM_FAILED") from self.error
-        return self.frames.get_nowait()
+        try:
+            frame, pcm = self.frames.get(timeout=0.2)
+        except queue.Empty:
+            if self.error:
+                raise RuntimeError("REALTIME_STREAM_FAILED") from self.error
+            raise
+        self.last_frame = frame
+        return frame, pcm
 
     def close(self):
         self.closed.set()

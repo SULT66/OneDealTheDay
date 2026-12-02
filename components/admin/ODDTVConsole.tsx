@@ -9,8 +9,8 @@ type BroadcastStatus={
   controller_online:boolean;
   last_seen:string|null;
   detail:string;
-  rotation?:{enabled:boolean;market:string|null;day:string;selected:number;scripted:number;daily_products:number;segment_minutes:number;detail:string};
-  show?:{id:number;start_at:string;end_at:string|null;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;phase:"rendering"|"ready"|"starting"|"scheduled"|"live"|"error"}|null;
+  rotation?:{enabled:boolean;market:string|null;day:string;selected:number;scripted:number;started:number;daily_products:number;segment_minutes:number;detail:string};
+  show?:{id:number;start_at:string;end_at:string|null;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;rotation?:{product_index:number;product_count:number}|null;phase:"rendering"|"ready"|"starting"|"scheduled"|"live"|"error"}|null;
 };
 
 type CatalogProduct={
@@ -309,6 +309,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <p className="mt-1 text-xs text-fg-muted">Up to {broadcast.rotation.daily_products} products per day. {broadcast.rotation.segment_minutes} minutes per product, repeated in a loop.</p>
           {broadcast.rotation.enabled?<p role="status" className="mt-1 text-xs text-fg-muted">
             {broadcast.rotation.market?.toUpperCase()} · {broadcast.rotation.scripted}/{broadcast.rotation.selected} scripts ready
+            {Number.isFinite(broadcast.rotation.started)?` · ${broadcast.rotation.started}/${broadcast.rotation.selected} products started today`:""}
             {!broadcast.controller_online?" · Waiting for Diana":""}
             {broadcast.rotation.detail?" · "+broadcast.rotation.detail:""}
           </p>:null}
@@ -320,7 +321,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
         </button>
       </section>:null}
       {broadcast?.show?<section aria-label="Current show" className="mt-3 rounded-xl border border-border p-4">
-        <h3 className="text-sm font-semibold">Show #{broadcast.show.id}</h3>
+        <h3 className="text-sm font-semibold">{broadcast.show.rotation?`Product ${broadcast.show.rotation.product_index} of ${broadcast.show.rotation.product_count} · `:""}Show #{broadcast.show.id}</h3>
         {broadcast.show.products?.length?<p className="mt-1 text-sm text-fg">{broadcast.show.products.map(product=>product.title||`Product #${product.id}`).join(" · ")}</p>:null}
         <p role="status" className="mt-1 text-sm font-semibold">
         {broadcast.show.phase==="error"?(broadcast.show.error==="script_length"
