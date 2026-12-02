@@ -505,10 +505,10 @@ def scripted_caption_overlays(width, height, text):
     from PIL import Image, ImageDraw, ImageFont
     import numpy as np
 
-    lines = textwrap.wrap(" ".join(text.split()), width=40)
+    lines = textwrap.wrap(" ".join(text.split()), width=48)
     if not lines:
         return
-    size = max(12, round(min(width * 0.024, height * 0.045)))
+    size = max(12, round(min(width * 0.017, height * 0.032)))
     try:
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
     except OSError:
@@ -517,7 +517,7 @@ def scripted_caption_overlays(width, height, text):
     weight = sum(map(len, cues))
     cumulative = 0
     pad = size // 3
-    dimmed = (np.arange(256) * 0.22).astype(np.uint8)
+    dimmed = (np.arange(256) * 0.34).astype(np.uint8)
     for cue in cues:
         cumulative += len(cue)
         layer = Image.new("L", (width, height))
@@ -528,7 +528,7 @@ def scripted_caption_overlays(width, height, text):
         box_width = min(width, cue_width + 2 * pad)
         box_height = cue_height + 2 * pad
         x = (width - box_width) // 2
-        y = max(0, round(height * 0.83) - box_height)
+        y = max(0, round(height * 0.87) - box_height)
         draw.multiline_text(((width - cue_width) // 2 - bounds[0], y + pad - bounds[1]),
                             cue, fill=255, font=font, spacing=4, align="center")
         mask = np.asarray(layer)[y:y + box_height, x:x + box_width]
