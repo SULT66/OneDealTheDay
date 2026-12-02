@@ -17,12 +17,12 @@ type Show = {
 };
 type Props = {
   embedUrl:string;market:string;compact?:boolean;
-  onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;
+  onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;fullscreen?:boolean;
 };
 
 export function ODDLiveTvExperience({
   embedUrl,market,compact=false,onFullscreen,onSizeToggle,
-  onCompactToggle,expanded=false,
+  onCompactToggle,expanded=false,fullscreen=false,
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
   const [viewerCount,setViewerCount]=useState(0);
@@ -74,15 +74,15 @@ export function ODDLiveTvExperience({
   const product=show?.product;
   const offer=product?formatOffer(product):null;
 
-  const compactControl=<button type="button" onClick={onCompactToggle} aria-label={compact?"Restore live player":"Minimize live player"} title={compact?"Restore player":"Mini player"}><LiveIcon name={compact?"restore":"minimize"}/></button>;
+  const displayControls=<>
+    {!compact&&!fullscreen?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Medium player":"Wide player"} aria-pressed={expanded} title={expanded?"Medium player":"Wide player"}><LiveIcon name="size"/></button>:null}
+    {!compact?<button type="button" onClick={onFullscreen} aria-label={fullscreen?"Exit full screen":"Full screen"} title={fullscreen?"Exit full screen":"Full screen"}><LiveIcon name="fullscreen"/></button>:null}
+    <button type="button" onClick={onCompactToggle} aria-label={compact?"Restore live player":"Mini player"} title={compact?"Restore player":"Mini player"}><LiveIcon name={compact?"restore":"minimize"}/></button>
+  </>;
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={styles.stage}>
-        <ODDLiveVideo embedUrl={embedUrl} fallbackControls={compact?compactControl:null}>
-          {!compact?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Return to normal size":"Enlarge live player"} aria-pressed={expanded} title={expanded?"Normal size":"Theater mode"}><LiveIcon name="size"/></button>:null}
-          <button type="button" onClick={onFullscreen} aria-label="Toggle full screen" title="Full screen"><LiveIcon name="fullscreen"/></button>
-          {compactControl}
-        </ODDLiveVideo>
+        <ODDLiveVideo embedUrl={embedUrl} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
         <div className={styles.onAir}>
           <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
             <span className={styles.statusDot} aria-hidden="true"/>{show?.state==="live"?"LIVE":"Standby"}
@@ -97,8 +97,8 @@ export function ODDLiveTvExperience({
               <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
               <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
               {offer?<OfferPrices offer={offer}/>:<span className={styles.onScreenStore}>Check price at store</span>}
-              {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
             </div>
+            {product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
           </section>
         ):null}
       </div>
@@ -162,12 +162,14 @@ function LiveClock({start,end,serverNow}:{start:string;end:string;serverNow?:str
   },[startMs,endMs,initialServerMs]);
 
   if(!Number.isFinite(startMs)||!Number.isFinite(endMs))return null;
-  return <>
-    <time className={styles.liveClock} dateTime={"PT"+clock.elapsed+"S"} aria-label={"Elapsed broadcast time "+clockText(clock.elapsed)}>{clockText(clock.elapsed)}</time>
+  return <div className={styles.clockGroup}>
     <time className={styles.countdown} dateTime={"PT"+clock.remaining+"S"} aria-label={"Broadcast time remaining "+clockText(clock.remaining)}>
-      {clockText(clock.remaining)} left
+      <strong>{clockText(clock.remaining)}</strong><span>LEFT</span>
     </time>
-  </>;
+    <time className={styles.liveClock} dateTime={"PT"+clock.elapsed+"S"} aria-label={"Elapsed broadcast time "+clockText(clock.elapsed)}>
+      <strong>{clockText(clock.elapsed)}</strong><span>ELAPSED</span>
+    </time>
+  </div>;
 }
 
 function clockAt(now:number,start:number,end:number) {
