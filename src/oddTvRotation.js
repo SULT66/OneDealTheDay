@@ -4,7 +4,7 @@ const tv=require("./oddTvChannel");
 const {sourceSql,uniqueProductsInOrder}=require("./publicCatalog");
 
 const DAILY_PRODUCTS=10;
-const SEGMENT_MINUTES=3;
+const SEGMENT_MINUTES=10;
 const PREPARATION_TIMEOUT=15*60*1000;
 const RETRY_DELAY=15*60*1000;
 
@@ -24,6 +24,7 @@ function init(db) {
       product_id INTEGER NOT NULL,
       position INTEGER NOT NULL,
       script TEXT,
+      script_minutes INTEGER,
       retry_after INTEGER NOT NULL DEFAULT 0,
       last_started_at INTEGER,
       PRIMARY KEY(market,day,product_id),
@@ -38,6 +39,8 @@ function init(db) {
     CREATE INDEX IF NOT EXISTS idx_odd_tv_rotation_product_history
       ON odd_tv_rotation_entries(market,product_id,day DESC);
   `);
+  if(!db.pragma("table_info(odd_tv_rotation_entries)").some(column=>column.name==="script_minutes"))
+    db.exec("ALTER TABLE odd_tv_rotation_entries ADD COLUMN script_minutes INTEGER");
 }
 
 function dayInMarket(now,timezone) {
@@ -50,9 +53,9 @@ function status(db,timezone,now=Date.now()) {
   const state=control(db);
   const day=dayInMarket(now,timezone);
   const counts=db.prepare(`
-    SELECT COUNT(*) AS selected,COUNT(script) AS scripted
+    SELECT COUNT(*) AS selected,COUNT(CASE WHEN script_minutes=? THEN script END) AS scripted
       FROM odd_tv_rotation_entries WHERE market=? AND day=?
-  `).get(state.market,day);
+  `).get(SEGMENT_MINUTES,state.market,day);
   return {enabled:Boolean(state.enabled),market:state.market,day,detail:state.detail,
     daily_products:DAILY_PRODUCTS,segment_minutes:SEGMENT_MINUTES,...counts};
 }
@@ -157,7 +160,7 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
     `).all(state.market,day,now);
     const activeShow=db.prepare("SELECT 1 FROM odd_tv_shows WHERE status='live' AND (end_at IS NULL OR end_at>?) LIMIT 1")
       .get(new Date(now).toISOString());
-    const ready=available.find(entry=>entry.script);
+    const ready=available.find(entry=>entry.script&&entry.script_minutes===SEGMENT_MINUTES);
     if(!activeShow&&ready){
       const {product}=tv.productById(db,{market:state.market,product_ids:JSON.stringify([ready.product_id])},ready.product_id,now);
       const id=tv.createShow(db,{market:state.market,productIds:[ready.product_id],presentationOnly:true,
@@ -169,7 +172,7 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
         .run(now,state.market,day,ready.product_id);
       db.prepare("UPDATE odd_tv_rotation_control SET detail='' WHERE id=1").run();
     }
-    const next=available.find(entry=>!entry.script);
+    const next=available.find(entry=>!entry.script||entry.script_minutes!==SEGMENT_MINUTES);
     if(!next){
       if(!activeShow&&!ready){
         const detail="Waiting for eligible products or a retry.";
@@ -192,8 +195,9 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
       try{
         const script=await generateScript(product,SEGMENT_MINUTES,{includeOfferReadout:true});
         // Keep a valid draft even if the operator stopped while it was generating.
-        db.prepare("UPDATE odd_tv_rotation_entries SET script=?,retry_after=0 WHERE market=? AND day=? AND product_id=? AND script IS NULL")
-          .run(script,next.market,next.day,next.product_id);
+        db.prepare(`UPDATE odd_tv_rotation_entries SET script=?,script_minutes=?,retry_after=0
+          WHERE market=? AND day=? AND product_id=? AND (script IS NULL OR script_minutes IS NOT ?)`)
+          .run(script,SEGMENT_MINUTES,next.market,next.day,next.product_id,SEGMENT_MINUTES);
         db.prepare("UPDATE odd_tv_rotation_control SET detail='' WHERE id=1 AND revision=?").run(revision);
       }catch(error){
         db.prepare("UPDATE odd_tv_rotation_control SET detail=? WHERE id=1 AND revision=?")
