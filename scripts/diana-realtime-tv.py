@@ -323,8 +323,15 @@ def prepare_realtime(worker, base, key, response):
                         "play_after": start, "lease_expires_at": end, "frame_count": target_ms * FPS // 1000,
                     }))
                     staging.replace(pending)
-                    listener.settimeout(max(1, start + 10 - time.time()))
-                    with listener.accept()[0] as wire:
+                    print("REALTIME_PLAYER_QUEUED", show_id, flush=True)
+                    now = time.time()
+                    listener.settimeout(max(1, min(end, max(start + 10, now + 20)) - now))
+                    try:
+                        wire, _ = listener.accept()
+                    except socket.timeout as error:
+                        raise TimeoutError(f"REALTIME_LOCAL_PLAYER_TIMEOUT show={show_id}") from error
+                    with wire:
+                        print("REALTIME_PLAYER_CONNECTED", show_id, flush=True)
                         wire.settimeout(12)
                         publish(wire)
                     print("REALTIME_PRESENTATION_SENT", show_id, flush=True)

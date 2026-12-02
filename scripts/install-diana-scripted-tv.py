@@ -588,7 +588,22 @@ def patch_rendered_speech(player):
 
 
 def patch_realtime_player(player):
+    # The producer queues a raw stream only after the server accepts its lease.
+    # Rechecking over HTTP here can miss the local socket deadline during a 502.
+    gate = '            if info.get("scripted_show"):\n                if time.time()+7<float(info.get("play_after",0)):\n'
+    clip_gate = gate.replace('if info.get("scripted_show"):', 'if info.get("scripted_show") and not info.get("raw_socket"):')
+    if clip_gate not in player:
+        if player.count(gate) != 1:
+            raise SystemExit("Unexpected Diana scripted playback check. No files changed.")
+        player = player.replace(gate, clip_gate, 1)
+
+    raw_gate = '            if info.get("raw_socket"):\n                if time.time()>float(info["lease_expires_at"]):'
+    scheduled_gate = '            if info.get("raw_socket"):\n                if time.time()+7<float(info.get("play_after",0)):\n                    continue\n                if time.time()>float(info["lease_expires_at"]):'
     if "from odd_live_realtime import LiveFrames" in player:
+        if scheduled_gate not in player:
+            if player.count(raw_gate) != 1:
+                raise SystemExit("Unexpected Diana raw playback check. No files changed.")
+            player = player.replace(raw_gate, scheduled_gate, 1)
         return player.replace(
             'frame,segment=first,b"\\0"*AUDIO_BYTES_PER_FRAME',
             'frame,segment=frames.last_frame,b"\\0"*AUDIO_BYTES_PER_FRAME',
@@ -601,8 +616,7 @@ def patch_realtime_player(player):
             raise SystemExit(f"Unexpected Diana playback anchor {anchor.strip()!r}. No files changed.")
         player = player.replace(anchor, updated, 1)
 
-    replace('            video=Path(info["video"]).resolve(strict=True)\n', '''            if info.get("raw_socket"):
-                if time.time()>float(info["lease_expires_at"]):
+    replace('            video=Path(info["video"]).resolve(strict=True)\n', scheduled_gate + '''
                     path.rename(path.with_suffix(".expired"))
                     continue
                 socket_path=Path(info["raw_socket"]).resolve(strict=True)
