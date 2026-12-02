@@ -10,7 +10,7 @@ import queue
 import re
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 import threading
 import textwrap
 import time
@@ -21,7 +21,7 @@ FRAME_SAMPLES = 48000 // FPS
 PCM_BYTES = FRAME_SAMPLES * 2
 TIMER_SECONDS = 4
 START_BUFFER = 30
-PREFILL_FRAMES = 75
+PREFILL_FRAMES = 12 * FPS
 
 
 @contextmanager
@@ -156,44 +156,80 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
 
 
 @contextmanager
-def buffered_show(render):
-    """Start the actual script and wait for frames before the site sets airtime."""
-    frames = queue.Queue(maxsize=PREFILL_FRAMES)
+def buffered_show(render, directory=None):
+    """Keep bounded frame lookahead on disk while the script is rendered live."""
+    frames = queue.Queue()
+    free = queue.Queue()
+    for slot in range(PREFILL_FRAMES):
+        free.put(slot)
     ready = threading.Event()
     stopping = threading.Event()
+    packet_size = None
+    count = 0
 
-    def send(header, pixels):
-        while not stopping.is_set():
-            try:
-                frames.put((header, pixels), timeout=0.2)
-                if frames.full() or not pixels:
-                    ready.set()
+    with TemporaryFile(dir=directory) as spool, ThreadPoolExecutor(max_workers=1) as executor:
+        fd = spool.fileno()
+
+        def send(header, pixels):
+            nonlocal count, packet_size
+            if not pixels:
+                frames.put((None, header))
+                ready.set()
                 return
-            except queue.Full:
-                continue
-        raise RuntimeError("REALTIME_RENDER_CANCELLED")
+            if packet_size is None:
+                packet_size = len(pixels)
+            if len(pixels) != packet_size:
+                raise ValueError("REALTIME_FRAME_GEOMETRY_CHANGED")
+            while not stopping.is_set():
+                try:
+                    slot = free.get(timeout=0.2)
+                    break
+                except queue.Empty:
+                    continue
+            else:
+                raise RuntimeError("REALTIME_RENDER_CANCELLED")
+            offset = slot * packet_size
+            pending = memoryview(pixels)
+            while pending:
+                written = os.pwrite(fd, pending, offset)
+                if written <= 0:
+                    raise OSError("REALTIME_BUFFER_WRITE_FAILED")
+                pending = pending[written:]
+                offset += written
+            frames.put((slot, header))
+            count += 1
+            if count == PREFILL_FRAMES:
+                ready.set()
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
         job = executor.submit(render, send)
         try:
             while not ready.wait(0.2):
                 if job.done():
                     job.result()
                     raise RuntimeError("REALTIME_RENDER_NO_FRAMES")
+            if job.done():
+                job.result()
+            if count == 0:
+                raise RuntimeError("REALTIME_RENDER_NO_FRAMES")
 
             def publish(wire):
                 while True:
                     try:
-                        header, pixels = frames.get(timeout=0.2)
+                        slot, header = frames.get(timeout=0.2)
                     except queue.Empty:
                         if job.done():
                             job.result()
                             raise RuntimeError("REALTIME_RENDER_NO_END_MARKER")
                         continue
-                    wire.sendall(header)
-                    if not pixels:
+                    if slot is None:
                         job.result()
+                        wire.sendall(header)
                         return
+                    pixels = os.pread(fd, packet_size, slot * packet_size)
+                    if len(pixels) != packet_size:
+                        raise EOFError("REALTIME_BUFFER_READ_FAILED")
+                    free.put(slot)
+                    wire.sendall(header)
                     wire.sendall(pixels)
 
             yield publish
@@ -257,7 +293,7 @@ def prepare_realtime(worker, base, key, response):
                     render_show(helper, runtime, speech, phrases, worker["synthesize_azure"],
                                 scripted, work, target_ms / 1000, send)
 
-                with buffered_show(render) as publish:
+                with buffered_show(render, scratch) as publish:
                     print("REALTIME_PREFILL_READY", show_id, flush=True)
                     if response.get("hold_for_release"):
                         scripted.retry_script_request(
@@ -312,8 +348,9 @@ class LiveFrames:
         self.ready = threading.Event()
         self.closed = threading.Event()
         self.error = None
+        self.last_frame = None
         self.wire = socket.socket(socket.AF_UNIX)
-        self.wire.settimeout(4)
+        self.wire.settimeout(15)
         try:
             self.wire.connect(str(path))
         except BaseException:
@@ -340,6 +377,8 @@ class LiveFrames:
                     frame = np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, channels)
                     if frame.shape[:2] != (height, width):
                         frame = compose(frame, width, height)
+                    if offset == 0:
+                        self.last_frame = frame
                     if offset == expected - 1 and HEADER.unpack(read_exact(stream, HEADER.size)) != (0, 0, 0):
                         raise ValueError("REALTIME_MISSING_END_MARKER")
                     while not self.closed.is_set():
@@ -359,9 +398,14 @@ class LiveFrames:
             self.ready.set()
 
     def take(self):
-        if self.error:
-            raise RuntimeError("REALTIME_STREAM_FAILED") from self.error
-        return self.frames.get_nowait()
+        try:
+            frame, pcm = self.frames.get(timeout=0.2)
+        except queue.Empty:
+            if self.error:
+                raise RuntimeError("REALTIME_STREAM_FAILED") from self.error
+            raise
+        self.last_frame = frame
+        return frame, pcm
 
     def close(self):
         self.closed.set()
