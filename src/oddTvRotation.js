@@ -1,7 +1,7 @@
 "use strict";
 
 const tv=require("./oddTvChannel");
-const {ROTATION_WORDS_PER_MINUTE}=require("./oddTvScript");
+const {ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION}=require("./oddTvScript");
 const {sourceSql,uniqueProductsInOrder}=require("./publicCatalog");
 
 const DAILY_PRODUCTS=10;
@@ -27,6 +27,7 @@ function init(db) {
       script TEXT,
       script_minutes INTEGER,
       script_words_per_minute INTEGER,
+      script_style_version INTEGER,
       retry_after INTEGER NOT NULL DEFAULT 0,
       last_started_at INTEGER,
       PRIMARY KEY(market,day,product_id),
@@ -42,7 +43,7 @@ function init(db) {
       ON odd_tv_rotation_entries(market,product_id,day DESC);
   `);
   const columns=new Set(db.pragma("table_info(odd_tv_rotation_entries)").map(column=>column.name));
-  for(const name of ["script_minutes","script_words_per_minute"]){
+  for(const name of ["script_minutes","script_words_per_minute","script_style_version"]){
     if(!columns.has(name))db.exec(`ALTER TABLE odd_tv_rotation_entries ADD COLUMN ${name} INTEGER`);
   }
 }
@@ -57,10 +58,11 @@ function status(db,timezone,now=Date.now()) {
   const state=control(db);
   const day=dayInMarket(now,timezone);
   const counts=db.prepare(`
-    SELECT COUNT(*) AS selected,COUNT(CASE WHEN script_minutes=? AND script_words_per_minute=? THEN script END) AS scripted,
+    SELECT COUNT(*) AS selected,
+      COUNT(CASE WHEN script_minutes=? AND script_words_per_minute=? AND script_style_version=? THEN script END) AS scripted,
       COUNT(CASE WHEN last_started_at IS NOT NULL THEN 1 END) AS started
       FROM odd_tv_rotation_entries WHERE market=? AND day=?
-  `).get(SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,state.market,day);
+  `).get(SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION,state.market,day);
   return {enabled:Boolean(state.enabled),market:state.market,day,detail:state.detail,
     daily_products:DAILY_PRODUCTS,segment_minutes:SEGMENT_MINUTES,...counts};
 }
@@ -174,7 +176,8 @@ function availableEntries(db,market,day,now) {
 }
 
 function scriptReady(entry) {
-  return entry.script&&entry.script_minutes===SEGMENT_MINUTES&&entry.script_words_per_minute===ROTATION_WORDS_PER_MINUTE;
+  return entry.script&&entry.script_minutes===SEGMENT_MINUTES&&entry.script_words_per_minute===ROTATION_WORDS_PER_MINUTE
+    &&entry.script_style_version===SCRIPT_STYLE_VERSION;
 }
 
 function nextSpeech(db,showId,now=Date.now()) {
@@ -235,9 +238,11 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
       try{
         const script=await generateScript(product,SEGMENT_MINUTES,{includeOfferReadout:true});
         // Keep a valid draft even if the operator stopped while it was generating.
-        db.prepare(`UPDATE odd_tv_rotation_entries SET script=?,script_minutes=?,script_words_per_minute=?,retry_after=0
-          WHERE market=? AND day=? AND product_id=? AND (script IS NULL OR script_minutes IS NOT ? OR script_words_per_minute IS NOT ?)`)
-          .run(script,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,next.market,next.day,next.product_id,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE);
+        db.prepare(`UPDATE odd_tv_rotation_entries SET script=?,script_minutes=?,script_words_per_minute=?,script_style_version=?,retry_after=0
+          WHERE market=? AND day=? AND product_id=?
+            AND (script IS NULL OR script_minutes IS NOT ? OR script_words_per_minute IS NOT ? OR script_style_version IS NOT ?)`)
+          .run(script,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION,next.market,next.day,next.product_id,
+            SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION);
         db.prepare("UPDATE odd_tv_rotation_control SET detail='' WHERE id=1 AND revision=?").run(revision);
       }catch(error){
         db.prepare("UPDATE odd_tv_rotation_control SET detail=? WHERE id=1 AND revision=?")

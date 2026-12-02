@@ -144,3 +144,21 @@ test("an existing three-minute script is replaced before starting a ten-minute s
   assert.equal(show.script_target_minutes,10);
   assert.doesNotMatch(show.script_text,/Old three-minute/);
 });
+
+test("a ten-minute script in the old style is refreshed while keeping its lineup position",async t=>{
+  const {db,runner,at,calls}=setup(t);
+  at(start);
+  rotation.toggle(db,{enabled:true,market:"us",now:start});
+  db.exec("ALTER TABLE odd_tv_rotation_entries DROP COLUMN script_style_version");
+  db.prepare(`INSERT INTO odd_tv_rotation_entries(market,day,product_id,position,script,script_minutes,script_words_per_minute)
+    VALUES('us','2026-12-02',1,2,?,10,160)`).run("A script using the previous style.");
+  rotation.init(db);
+  assert.equal(rotation.status(db,timezone,start).scripted,0);
+  await runner();
+  assert.equal(calls(),1);
+  assert.equal(rotation.status(db,timezone,start).scripted,1);
+  await runner();
+  const show=db.prepare("SELECT * FROM odd_tv_shows").get();
+  assert.doesNotMatch(show.script_text,/previous style/);
+  assert.equal(rotation.position(db,show.id).product_index,3);
+});
