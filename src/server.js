@@ -4128,6 +4128,7 @@ app.post("/api/odd-live/worker/ack", oddWorkerAuth, (req,res)=>{
  */
 const oddTv=require("./oddTvChannel");
 const oddLiveDashboard=require("./oddLiveDashboard");
+const dianaRecovery=require("./oddTvDianaRecovery");
 const oddTvEnabled=process.env.ODD_TV_ENABLED==="true";
 const oddTvRotation=require("./oddTvRotation");
 const {generateScript:generateOddTvScript}=require("./oddTvScript");
@@ -4137,6 +4138,10 @@ if(oddTvEnabled){
   oddTvRotation.init(db);
   oddLiveDashboard.init(db);
 }
+dianaRecovery.register({
+  app,db,enabled:oddTvEnabled,admin,workerAuth:oddWorkerAuth,
+  controllerOnline:(now)=>oddTv.getBroadcastControl(db,now).controller_online,
+});
 const runOddTvRotation=oddTvRotation.createRunner({db,generateScript:generateOddTvScript,timezoneFor:rotationTimezone});
 function tickOddTvRotation(){
   void runOddTvRotation().catch(error=>console.warn("[odd-tv] rotation tick failed",error.name));
@@ -4323,7 +4328,7 @@ app.get("/api/admin/odd-tv/broadcast/status",admin,(req,res)=>{
   const show=db.prepare("SELECT id,market,product_ids,script_text,script_error,script_measured_ms,script_target_minutes,adaptive_qna,presentation_only,scheduled_at,start_at,qna_start_at,end_at,manual_start,prepared_duration_ms FROM odd_tv_shows WHERE status='live' AND (end_at>? OR end_at IS NULL) ORDER BY id DESC LIMIT 1")
     .get(new Date(now).toISOString());
   const rotation=oddTvRotation.control(db);
-  return res.json({...oddTv.getBroadcastControl(db,now),rotation:oddTvRotation.status(db,rotationTimezone(rotation.market),now),show:show?{
+  return res.json({...oddTv.getBroadcastControl(db,now),recovery:dianaRecovery.status(db,now),rotation:oddTvRotation.status(db,rotationTimezone(rotation.market),now),show:show?{
     id:show.id,start_at:show.start_at,end_at:show.end_at,
     rotation:oddTvRotation.position(db,show.id),
     scheduled_at:show.scheduled_at,
