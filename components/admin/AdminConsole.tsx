@@ -8,6 +8,7 @@ import { Numbers } from "./Numbers";
 import { SearchDemand } from "./SearchDemand";
 import { Weekly } from "./Weekly";
 import { ODDTVConsole } from "./ODDTVConsole";
+import { LiveDashboard } from "./LiveDashboard";
 import { MerchandisingPanel } from "./MerchandisingPanel";
 import { MerchantHealth } from "./MerchantHealth";
 
@@ -318,6 +319,10 @@ export function AdminConsole() {
         <ODDTVConsole adminKey={adminKey} />
       </TabPanel>
 
+      <TabPanel id="live-dashboard" active={tab}>
+        {unlocked && <LiveDashboard adminKey={adminKey} active={tab === "live-dashboard"} />}
+      </TabPanel>
+
       <TabPanel id="icons" active={tab}>
       <Card className="mt-6">
         <Legend>Shop icons</Legend>
@@ -367,6 +372,7 @@ const TABS = [
   { id: "weekly", label: "Weekly" },
   { id: "merchants", label: "Merchants" },
   { id: "tv", label: "ODD Live TV" },
+  { id: "live-dashboard", label: "Live Dashboard" },
   { id: "email", label: "Email" },
   { id: "icons", label: "Shop icons" },
   { id: "coupons", label: "Coupons" },

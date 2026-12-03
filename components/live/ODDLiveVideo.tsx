@@ -2,11 +2,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type Hls from "hls.js";
+import { recordLiveTvEvent } from "@/lib/analyticsSession";
 import styles from "./ODDLiveChannel.module.css";
 
 /** Own the video element so landscape framing and audio controls stay usable. */
-export function ODDLiveVideo({ embedUrl, children, fallbackControls, reconnecting = false }: {
+export function ODDLiveVideo({ embedUrl, children, fallbackControls, market, showId, reconnecting = false }: {
   embedUrl: string;
+  market: string;
+  showId?: number;
   children: ReactNode;
   fallbackControls?: ReactNode;
   reconnecting?: boolean;
@@ -87,6 +90,43 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls, reconnectin
       video.load();
     };
   }, [embedUrl, fallback]);
+
+  useEffect(() => {
+    if (!showId) return;
+    if (fallback) {
+      recordLiveTvEvent(market, "iframe", showId);
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) return;
+    let reportedPlaying = false;
+    let lastFrame = -1;
+    const reportPlaying = () => {
+      if (video.paused || video.ended || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+      if (video.currentTime === lastFrame) return;
+      lastFrame = video.currentTime;
+      reportedPlaying = true;
+      recordLiveTvEvent(market, "playing", showId);
+    };
+    const stop = (event: Event) => {
+      if (!reportedPlaying) return;
+      reportedPlaying = false;
+      recordLiveTvEvent(market, event.type === "waiting" ? "stall" : "pause", showId);
+    };
+    const stopEvents = ["pause", "ended", "waiting", "error", "emptied"];
+    video.addEventListener("playing", reportPlaying);
+    for (const event of stopEvents) video.addEventListener(event, stop);
+    window.addEventListener("pagehide", stop);
+    reportPlaying();
+    const timer = window.setInterval(reportPlaying, 10_000);
+    return () => {
+      stop(new Event("pause"));
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", stop);
+      video.removeEventListener("playing", reportPlaying);
+      for (const event of stopEvents) video.removeEventListener(event, stop);
+    };
+  }, [fallback, market, showId]);
 
   function togglePlayback() {
     const video=videoRef.current;

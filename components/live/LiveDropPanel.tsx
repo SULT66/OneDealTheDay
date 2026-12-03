@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
 import { formatPrice } from "@/lib/format";
 import { DeliaTrigger } from "@/components/delia/DeliaTrigger";
 import { LiveDropSignup } from "@/components/site/LiveDropSignup";
-import { analyticsSessionId, recordLiveDropEvent } from "@/lib/analyticsSession";
+import { analyticsSessionId, recordLiveDropEvent, recordLiveTvEvent } from "@/lib/analyticsSession";
 import { PriceBoard } from "./PriceBoard";
 import { useODDLiveSource } from "./ODDLiveSession";
 import { useCopy } from "@/components/site/CopyProvider";
@@ -267,6 +267,8 @@ export function LiveDropPanel({
     return () => document.removeEventListener("visibilitychange", refresh);
   }, [load]);
 
+  useEffect(() => { recordLiveTvEvent(market, "visit"); }, [market]);
+
   /* The local second hand between polls. */
   useEffect(() => {
     const ticking = setInterval(() => {
@@ -277,7 +279,14 @@ export function LiveDropPanel({
   }, []);
 
   if (tvVisible && tv) {
-    if (tv.state === "live" || tv.state === "standby") return null;
+    if (tv.state === "live" || tv.state === "standby") {
+      return <Frame>
+        <details className="text-sm text-fg">
+          <summary className="cursor-pointer font-semibold">{tr("app.signup.title")}</summary>
+          <div className="mt-3"><LiveDropSignup market={market} variant="inline" source="live-tv" /></div>
+        </details>
+      </Frame>;
+    }
     return (
       <Frame>
         <div role="status">

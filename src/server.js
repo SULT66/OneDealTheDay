@@ -3070,10 +3070,14 @@ app.post("/api/subscribe", authRateLimit, async (req,res) => {
   const now = new Date().toISOString();
   /* Which form it came from, so the one that works can be told from the one
      that does not. A short fixed list; anything else is the homepage. */
-  const signupSource = ["homepage", "listing", "live-page"].includes(req.body?.source) ? req.body.source : "homepage";
+  const signupSource = ["homepage", "listing", "live-page", "live-tv"].includes(req.body?.source) ? req.body.source : "homepage";
   /* Minted once and kept, so every email this address ever receives carries
      the same working link — including the ones sent after they resubscribe. */
   const unsubscribeToken = crypto.randomBytes(24).toString("base64url");
+  const trackLiveSignup=oddTvEnabled&&["live-page","live-tv"].includes(signupSource);
+  const priorOptIn=trackLiveSignup&&db.prepare(
+    "SELECT 1 FROM subscribers WHERE email=? AND status='active' AND drop_opt_in=1"
+  ).get(email);
   db.prepare(`
     INSERT INTO subscribers(email,status,source,market,unsubscribe_token,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?)
@@ -3097,6 +3101,15 @@ app.post("/api/subscribe", authRateLimit, async (req,res) => {
     emailSent = true;
   } catch (error) {
     console.error("Subscription confirmation email could not be sent:", error.code, error.message, error.details || "");
+  }
+  if(trackLiveSignup) {
+    try {
+      oddLiveDashboard.recordSignup(db,{
+        email,market:selectedMarket.code,now:Date.parse(now),accepted:emailSent,newOptIn:!priorOptIn,
+      });
+    } catch(error) {
+      console.warn("[odd-tv] signup measurement failed", error.name);
+    }
   }
   res.status(201).json({
     ok:true,
@@ -4114,6 +4127,7 @@ app.post("/api/odd-live/worker/ack", oddWorkerAuth, (req,res)=>{
  * unchanged. No new TV schema or routes are live until explicitly enabled.
  */
 const oddTv=require("./oddTvChannel");
+const oddLiveDashboard=require("./oddLiveDashboard");
 const oddTvEnabled=process.env.ODD_TV_ENABLED==="true";
 const oddTvRotation=require("./oddTvRotation");
 const {generateScript:generateOddTvScript}=require("./oddTvScript");
@@ -4121,6 +4135,7 @@ const rotationTimezone=marketCode=>market(marketCode||"us").timezone;
 if(oddTvEnabled){
   oddTv.init(db);
   oddTvRotation.init(db);
+  oddLiveDashboard.init(db);
 }
 const runOddTvRotation=oddTvRotation.createRunner({db,generateScript:generateOddTvScript,timezoneFor:rotationTimezone});
 function tickOddTvRotation(){
@@ -4143,6 +4158,25 @@ app.get("/api/odd-tv/live",(req,res)=>{
     show:show?{...show,rotation:oddTvRotation.position(db,show.show_id)}:null,
     ...oddTvRotation.playback(db,marketCode,now),
   });
+});
+app.post("/api/odd-tv/analytics",(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(!oddTvEnabled)return res.sendStatus(204);
+  const marketCode=normalizeMarket(req.body?.market);
+  const sessionId=analyticsToken(req.body?.session_id);
+  const event=req.body?.event;
+  const showId=req.body?.show_id;
+  if(!marketCode||!sessionId||req.get("sec-fetch-site")==="cross-site")return res.sendStatus(400);
+  const sid=crypto.createHash("sha256").update(sessionId).digest("hex");
+  return res.sendStatus(oddLiveDashboard.recordEvent(db,{market:marketCode,showId,sid,event})?204:400);
+});
+app.get("/api/admin/odd-tv/dashboard",admin,(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(!oddTvEnabled)return res.status(503).json({error:"ODD TV disabled."});
+  const marketCode=normalizeMarket(req.query.market)||"us";
+  return res.json(oddLiveDashboard.snapshot(db,{
+    market:marketCode,timezone:rotationTimezone(marketCode),days:req.query.days==="7"?7:1,
+  }));
 });
 app.post("/api/odd-tv/viewers",(req,res)=>{
   res.set("Cache-Control","no-store");
@@ -4338,7 +4372,11 @@ app.post("/api/odd-tv/worker/heartbeat",oddWorkerAuth,(req,res)=>{
   try{
     const state=String(req.body?.state||"");
     const detail=String(req.body?.detail||"").slice(0,240);
-    return res.json({ok:true,...oddTv.updateBroadcastHeartbeat(db,{state,detail},Date.now())});
+    const now=Date.now();
+    const control=oddTv.updateBroadcastHeartbeat(db,{state,detail},now);
+    try { oddLiveDashboard.recordDiana(db,req.body?.telemetry,state,detail,now); }
+    catch(error) { console.warn("[odd-tv] telemetry measurement failed", error.name); }
+    return res.json({ok:true,...control});
   }catch(error){return res.status(400).json({error:error.message});}
 });
 app.post("/api/odd-tv/worker/next",oddWorkerAuth,async(req,res)=>{
