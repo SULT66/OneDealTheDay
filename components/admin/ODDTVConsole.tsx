@@ -10,7 +10,7 @@ type BroadcastStatus={
   last_seen:string|null;
   detail:string;
   recovery?:{relay_online:boolean;phase:"idle"|"queued"|"claimed"|"starting"|"failed"|"timed_out"};
-  rotation?:{enabled:boolean;market:string|null;day:string;selected:number;scripted:number;started:number;daily_products:number;segment_minutes:number;detail:string};
+  rotation?:{enabled:boolean;market:string|null;day:string;selected:number;scripted:number;started:number;aired?:number;daily_products:number;segment_minutes:number;detail:string};
   show?:{id:number;start_at:string;end_at:string|null;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;rotation?:{product_index:number;product_count:number}|null;phase:"rendering"|"ready"|"starting"|"scheduled"|"live"|"error"}|null;
 };
 
@@ -347,8 +347,9 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <h3 className="text-sm font-semibold">Automatic rotation</h3>
           <p className="mt-1 text-xs text-fg-muted">Up to {broadcast.rotation.daily_products} products per day. {broadcast.rotation.segment_minutes} minutes per product, repeated in a loop.</p>
           {broadcast.rotation.enabled?<p role="status" className="mt-1 text-xs text-fg-muted">
-            {broadcast.rotation.market?.toUpperCase()} · {broadcast.rotation.scripted}/{broadcast.rotation.selected} scripts ready
-            {Number.isFinite(broadcast.rotation.started)?` · ${broadcast.rotation.started}/${broadcast.rotation.selected} products started today`:""}
+            {broadcast.rotation.market?.toUpperCase()} · {broadcast.rotation.day} · {broadcast.rotation.scripted}/{broadcast.rotation.selected} scripts written
+            {Number.isFinite(broadcast.rotation.started)?` · ${broadcast.rotation.started}/${broadcast.rotation.selected} attempted`:""}
+            {typeof broadcast.rotation.aired==="number"?` · ${broadcast.rotation.aired}/${broadcast.rotation.selected} playback confirmed`:""}
             {!broadcast.controller_online?" · Waiting for Diana":""}
             {broadcast.rotation.detail?" · "+broadcast.rotation.detail:""}
           </p>:null}
