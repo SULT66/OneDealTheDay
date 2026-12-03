@@ -219,7 +219,7 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
 
 
 @contextmanager
-def buffered_show(render, directory=None):
+def buffered_show(render, directory):
     """Keep bounded frame lookahead on disk while the script is rendered live."""
     frames = queue.Queue()
     free = queue.Queue()
@@ -241,6 +241,13 @@ def buffered_show(render, directory=None):
                 return
             if packet_size is None:
                 packet_size = len(pixels)
+                spool_bytes = packet_size * PREFILL_FRAMES
+                available_bytes = shutil.disk_usage(directory).free
+                print(f"REALTIME_BUFFER_DISK frames={PREFILL_FRAMES} required_bytes={spool_bytes} "
+                      f"available_bytes={available_bytes}", flush=True)
+                if available_bytes < spool_bytes:
+                    raise OSError("REALTIME_BUFFER_DISK_FULL: insufficient free space on the project disk")
+                os.posix_fallocate(fd, 0, spool_bytes)
             if len(pixels) != packet_size:
                 raise ValueError("REALTIME_FRAME_GEOMETRY_CHANGED")
             while not stopping.is_set():
@@ -459,7 +466,7 @@ def prepare_realtime(worker, base, key, response):
                     render_show(helper, runtime, speech, phrases, worker["synthesize_azure"],
                                 scripted, work, target_ms / 1000, send, marks)
 
-                with buffered_show(render, scratch) as publish:
+                with buffered_show(render, work) as publish:
                     print("REALTIME_PREFILL_READY", show_id, flush=True)
                     if response.get("hold_for_release"):
                         scripted.retry_script_request(
