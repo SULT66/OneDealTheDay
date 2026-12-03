@@ -11,6 +11,7 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 from tempfile import TemporaryDirectory, TemporaryFile
 import threading
@@ -307,6 +308,67 @@ def buffered_show(render, directory):
             stopping.set()
 
 
+def render_rotation_file(spool, directory, expected, render, cancelled):
+    """Write one complete presentation before exposing it to the player."""
+    count = 0
+    packet_size = None
+    ended = False
+
+    def send(header, pixels):
+        nonlocal count, packet_size, ended
+        if cancelled.is_set():
+            raise RuntimeError("REALTIME_RENDER_CANCELLED")
+        if ended:
+            raise ValueError("REALTIME_PACKET_AFTER_END")
+        if not pixels:
+            if count != expected:
+                raise ValueError(f"REALTIME_FULL_SHOW_FRAME_COUNT {count}/{expected}")
+            spool.write(header)
+            ended = True
+            return
+        if count >= expected:
+            raise ValueError("REALTIME_EXCESS_FRAMES")
+        size = len(header) + len(pixels)
+        if packet_size is None:
+            packet_size = size
+            required_bytes = size * expected + struct.calcsize("!III")
+            free_bytes = shutil.disk_usage(directory).free
+            print(f"REALTIME_FULL_SHOW_DISK frames={expected} required_bytes={required_bytes} "
+                  f"available_bytes={free_bytes}", flush=True)
+            if free_bytes < required_bytes:
+                raise OSError("REALTIME_FULL_SHOW_DISK_FULL")
+            os.posix_fallocate(spool.fileno(), 0, required_bytes)
+        if size != packet_size:
+            raise ValueError("REALTIME_FRAME_GEOMETRY_CHANGED")
+        spool.write(header)
+        spool.write(pixels)
+        count += 1
+
+    render(send)
+    if not ended:
+        raise ValueError("REALTIME_RENDER_NO_END_MARKER")
+    if spool.tell() != packet_size * expected + struct.calcsize("!III"):
+        raise OSError("REALTIME_FULL_SHOW_FILE_SIZE")
+
+
+@contextmanager
+def ready_rotation_show(path, work, expected, render, cancelled):
+    cached = path.is_file()
+    with (path.open("rb") if cached else TemporaryFile(dir=work)) as spool:
+        if cached:
+            path.unlink()
+            print("REALTIME_NEXT_PRESENTATION_USED", flush=True)
+        else:
+            render_rotation_file(spool, work, expected, render, cancelled)
+            spool.seek(0)
+
+        def publish(wire):
+            while chunk := spool.read(1024 * 1024):
+                wire.sendall(chunk)
+
+        yield publish
+
+
 def await_release(post, base, key, show_id, scripted, process):
     """Keep the model warm while the operator is on the Go live screen."""
     while process.poll() is None:
@@ -362,7 +424,7 @@ def take_prefetched_speech(cache, work, text, target_ms, phrase_count):
         return None
 
 
-def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output, stopping):
+def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output, stopping, helper, runtime):
     try:
         for _ in range(8):
             try:
@@ -409,6 +471,19 @@ def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output,
                 shutil.rmtree(cache)
             staged.rename(cache)
             print("REALTIME_NEXT_SPEECH_READY" if fitted else "REALTIME_NEXT_SPEECH_MEASURED", show_id, flush=True)
+            if fitted:
+                cached_speech = [(cache / f"{index}.wav", count) for index, (_, count) in enumerate(speech)]
+                pending = output / "rotation-next-presentation.pending"
+                try:
+                    with pending.open("xb") as spool:
+                        render_rotation_file(spool, output, target_ms * FPS // 1000, lambda send: render_show(
+                            helper, runtime, cached_speech, phrases, synthesize, scripted, work,
+                            target_ms / 1000, send, timer_marks(True),
+                        ), stopping)
+                    pending.rename(cache / "presentation.raw")
+                finally:
+                    pending.unlink(missing_ok=True)
+                print("REALTIME_NEXT_PRESENTATION_READY", show_id, flush=True)
     except Exception as error:
         print("REALTIME_NEXT_SPEECH_FAILED", show_id, type(error).__name__, flush=True)
 
@@ -433,6 +508,7 @@ def prepare_realtime(worker, base, key, response):
     marks = timer_marks(response.get("rotation_prefetch"))
     narration_ms = target_ms - len(marks)*TIMER_SECONDS*1000
     try:
+        (output / "rotation-next-presentation.pending").unlink(missing_ok=True)
         if not 2 <= len(phrases) <= 420 or narration_ms <= 0:
             raise ValueError("REALTIME_SCRIPT_SEGMENT_LIMIT")
         with TemporaryDirectory(prefix="rt-", dir=output) as root, TemporaryDirectory(prefix="odd-gpu-") as scratch:
@@ -461,13 +537,17 @@ def prepare_realtime(worker, base, key, response):
             elif speech is None:
                 speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, narration_ms)
             python = helper.ROOT / ".venv-tensorrt-test/bin/python"
-            with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener:
+            with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener, \
+                    ThreadPoolExecutor(max_workers=1) as prefetch:
                 def render(send):
                     render_show(helper, runtime, speech, phrases, worker["synthesize_azure"],
                                 scripted, work, target_ms / 1000, send, marks)
 
-                with buffered_show(render, work) as publish:
-                    print("REALTIME_PREFILL_READY", show_id, flush=True)
+                rotation_file = work / "prefetched" / "presentation.raw"
+                presentation = (ready_rotation_show(rotation_file, work, target_ms * FPS // 1000, render, stopping_prefetch)
+                                if rotation else buffered_show(render, work))
+                with presentation as publish:
+                    print("REALTIME_FULL_SHOW_READY" if rotation else "REALTIME_PREFILL_READY", show_id, flush=True)
                     if response.get("hold_for_release"):
                         scripted.retry_script_request(
                             lambda: post(base, "/api/odd-tv/worker/prepared", key,
@@ -505,14 +585,17 @@ def prepare_realtime(worker, base, key, response):
                         wire, _ = listener.accept()
                     except socket.timeout as error:
                         raise TimeoutError(f"REALTIME_LOCAL_PLAYER_TIMEOUT show={show_id}") from error
-                    with wire:
-                        print("REALTIME_PLAYER_CONNECTED", show_id, flush=True)
-                        wire.settimeout(12)
-                        if response.get("rotation_prefetch"):
-                            threading.Thread(target=prefetch_next_speech, daemon=True, args=(
-                                post, base, key, show_id, scripted, worker["synthesize_azure"], output, stopping_prefetch,
-                            )).start()
-                        publish(wire)
+                    try:
+                        with wire:
+                            print("REALTIME_PLAYER_CONNECTED", show_id, flush=True)
+                            wire.settimeout(12)
+                            if rotation:
+                                prefetch.submit(prefetch_next_speech, post, base, key, show_id, scripted,
+                                                worker["synthesize_azure"], output, stopping_prefetch, helper, runtime)
+                            publish(wire)
+                    except BaseException:
+                        stopping_prefetch.set()
+                        raise
                     print("REALTIME_PRESENTATION_SENT", show_id, flush=True)
     except Exception as error:
         try:
