@@ -23,7 +23,8 @@ FRAME_SAMPLES = 48000 // FPS
 PCM_BYTES = FRAME_SAMPLES * 2
 TIMER_SECONDS = 4
 START_BUFFER = 30
-PREFILL_FRAMES = 12 * FPS
+PREFILL_FRAMES = 60 * FPS
+RENDER_BLOCK_SAMPLES = 75 * 48000
 
 
 @contextmanager
@@ -136,20 +137,41 @@ def timer_cues(speech, duration, marks):
 def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_dir, duration, send, marks):
     last_frame = None
 
-    def send_phrase(wav, caption, label):
+    def send_block(parts, wav, label):
         from functools import lru_cache
         import numpy as np
 
+        boundaries = []
+        frame_end = 0
+        with wave.open(str(wav), "wb") as block:
+            block.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            for source, samples, caption in parts:
+                with wave.open(str(source), "rb") as audio:
+                    if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth(), audio.getnframes()) != (48000, 1, 2, samples):
+                        raise ValueError("REALTIME_AUDIO_FORMAT")
+                    pcm = audio.readframes(samples)
+                if len(pcm) != samples * 2 or samples % FRAME_SAMPLES:
+                    raise ValueError("REALTIME_BLOCK_AUDIO_ALIGNMENT")
+                block.writeframes(pcm)
+                frame_end += samples // FRAME_SAMPLES
+                boundaries.append((frame_end, caption))
+        caption_index = 0
+        frame_start = 0
+
         @lru_cache(maxsize=1)
-        def overlays(width, height):
+        def overlays(width, height, caption):
             return tuple(scripted.scripted_caption_overlays(width, height, caption))
 
         # Keep the audio slice paired with the very frame generated from it.
-        def send_pair(width, height, pixels, pcm, offset, total):
-            nonlocal last_frame
+        def send_pair(width, height, pixels, pcm, offset, _):
+            nonlocal last_frame, caption_index, frame_start
+            if offset == boundaries[caption_index][0]:
+                frame_start = offset
+                caption_index += 1
+            caption_end, caption = boundaries[caption_index]
             frame = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 3).copy()
-            for fraction, apply in overlays(width, height):
-                if offset < round(fraction * total):
+            for fraction, apply in overlays(width, height, caption):
+                if offset - frame_start < round(fraction * (caption_end - frame_start)):
                     apply(frame)
                     break
             header = helper.HEADER.pack(width, height, 3)
@@ -167,8 +189,19 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
                 folder.mkdir()
                 timers[cue] = executor.submit(generate_timer, synthesize, scripted, folder, remaining)
                 print("REALTIME_TIMER_REQUEST", cue+1, flush=True)
-        for index, ((wav, _), caption) in enumerate(zip(speech, phrases, strict=True)):
-            send_phrase(wav, caption, "cold" if index == 0 else f"live_{index}")
+        parts = []
+        queued_samples = 0
+        block_number = 0
+        for index, ((wav, samples), caption) in enumerate(zip(speech, phrases, strict=True)):
+            parts.append((wav, samples, caption))
+            queued_samples += samples
+            if queued_samples < RENDER_BLOCK_SAMPLES and index not in cues and index + 1 < len(speech):
+                continue
+            label = "cold" if block_number == 0 else f"live_{block_number}"
+            send_block(parts, timer_dir / f"narration-{block_number}.wav", label)
+            block_number += 1
+            parts = []
+            queued_samples = 0
             for cue, _ in cues.get(index, ()):
                 try:
                     wav, caption = timers[cue].result(timeout=2)
@@ -179,7 +212,8 @@ def render_show(helper, runtime, speech, phrases, synthesize, scripted, timer_di
                         send(header + bytes(PCM_BYTES), pixels)
                     print("REALTIME_TIMER_SKIPPED", cue+1, type(error).__name__, flush=True)
                     continue
-                send_phrase(wav, caption, f"live_timer_{cue}")
+                timer_samples = TIMER_SECONDS * 48000
+                send_block([(wav, timer_samples, caption)], timer_dir / f"timer-block-{cue}.wav", f"live_timer_{cue}")
                 print("REALTIME_TIMER_SENT", cue+1, flush=True)
     send(helper.HEADER.pack(0, 0, 0), b"")
 
