@@ -60,8 +60,12 @@ function status(db,timezone,now=Date.now()) {
   const counts=db.prepare(`
     SELECT COUNT(*) AS selected,
       COUNT(CASE WHEN script_minutes=? AND script_words_per_minute=? AND script_style_version=? THEN script END) AS scripted,
-      COUNT(CASE WHEN last_started_at IS NOT NULL THEN 1 END) AS started
-      FROM odd_tv_rotation_entries WHERE market=? AND day=?
+      COUNT(CASE WHEN last_started_at IS NOT NULL THEN 1 END) AS started,
+      COUNT(CASE WHEN EXISTS (
+        SELECT 1 FROM odd_tv_rotation_airings a JOIN odd_tv_product_presentations p ON p.show_id=a.show_id
+        WHERE a.market=r.market AND a.day=r.day AND a.product_id=r.product_id AND p.product_id=r.product_id
+      ) THEN 1 END) AS aired
+    FROM odd_tv_rotation_entries r WHERE market=? AND day=?
   `).get(SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION,state.market,day);
   return {enabled:Boolean(state.enabled),market:state.market,day,detail:state.detail,
     daily_products:DAILY_PRODUCTS,segment_minutes:SEGMENT_MINUTES,...counts};
