@@ -9,6 +9,7 @@ type BroadcastStatus={
   controller_online:boolean;
   last_seen:string|null;
   detail:string;
+  recovery?:{relay_online:boolean;phase:"idle"|"queued"|"claimed"|"starting"|"failed"|"timed_out"};
   rotation?:{enabled:boolean;market:string|null;day:string;selected:number;scripted:number;started:number;daily_products:number;segment_minutes:number;detail:string};
   show?:{id:number;start_at:string;end_at:string|null;scheduled_at?:string|null;script?:string|null;products?:{id:number;title:string|null}[];error?:string|null;measured_seconds?:number|null;presentation_seconds?:number|null;rotation?:{product_index:number;product_count:number}|null;phase:"rendering"|"ready"|"starting"|"scheduled"|"live"|"error"}|null;
 };
@@ -38,8 +39,8 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
   const [retryShowId,setRetryShowId]=useState<number|null>(null);
   const [broadcast,setBroadcast]=useState<BroadcastStatus|null>(null);
   const [controlBusy,setControlBusy]=useState(false);
-  const [connectionAttempt,setConnectionAttempt]=useState(0);
-  const [connectionTimedOut,setConnectionTimedOut]=useState(false);
+  const [connectionBusy,setConnectionBusy]=useState(false);
+  const [connectionError,setConnectionError]=useState("");
   const [script,setScript]=useState("");
   const [scheduledAt,setScheduledAt]=useState("");
   const [readyStartAt,setReadyStartAt]=useState("");
@@ -139,12 +140,19 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
     return()=>window.clearInterval(timer);
   },[adminKey]);
 
-  useEffect(()=>{
-    if(!connectionAttempt)return;
-    if(broadcast?.controller_online){setConnectionAttempt(0);return;}
-    const timer=window.setTimeout(()=>setConnectionTimedOut(true),30_000);
-    return()=>window.clearTimeout(timer);
-  },[connectionAttempt,broadcast?.controller_online]);
+  async function connectDiana(){
+    setConnectionBusy(true);setConnectionError("");
+    try{
+      const response=await fetch("/api/admin/odd-tv/broadcast/connect",{
+        method:"POST",headers:{"X-Admin-Key":adminKey},
+      });
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(result.error||"Diana connection failed.");
+      await refreshBroadcast();
+    }catch(error){
+      setConnectionError(error instanceof Error?error.message:"Diana connection failed.");
+    }finally{setConnectionBusy(false);}
+  }
 
   async function setBroadcastState(desired_state:"running"|"stopped") {
     if(!adminKey){setNotice("Enter the admin key above first.");return;}
@@ -159,7 +167,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       if(!response.ok)throw new Error(result.error||"Could not change broadcast state.");
       await refreshBroadcast();
       setNotice(desired_state==="running"
-        ?(result.controller_online?"Start requested. Diana’s control service will launch the stream.":"Start queued. Use Connect Diana on her Windows PC to bring the controller online.")
+        ?(result.controller_online?"Start requested. Diana’s control service will launch the stream.":"Start queued. Use Connect Diana to bring the controller online.")
         :"Stop requested. Diana’s control service will stop the stream and end the show.");
     }catch(error){
       setNotice(error instanceof Error?error.message:"Could not change broadcast state.");
@@ -289,6 +297,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
     finally{setControlBusy(false);}
   }
 
+  const connectionPending=["queued","claimed","starting"].includes(broadcast?.recovery?.phase??"");
   const selectedProducts=selected.map(id=>products.find(product=>product.id===id)).filter((product):product is CatalogProduct=>Boolean(product));
   function addProduct(id:number){setSelected(current=>current.includes(id)||current.length>=productLimit?current:[...current,id]);}
   function removeProduct(id:number){setSelected(current=>current.filter(value=>value!==id));setScript("");}
@@ -311,23 +320,27 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       {broadcast&&!broadcast.controller_online?<section aria-label="Diana connection" className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 p-4">
         <div>
           <h3 className="text-sm font-semibold">Diana controller is offline</h3>
-          <p className="mt-1 text-xs text-fg-muted">On Diana’s Windows PC, open this tab and click Connect Diana.</p>
-          <p className="mt-1 text-xs text-fg-muted">
-            First time on this PC?{" "}
-            <a className="underline" href="/downloads/Connect-Diana.vbs" download>Download and open the connector</a>.
+          <p role="status" className="mt-1 text-xs text-fg-muted">
+            {connectionError||(
+              broadcast.recovery?.phase==="failed"?"Windows could not start the controller task. Try again.":
+              broadcast.recovery?.phase==="timed_out"?"The controller did not check in. Try connecting again.":
+              broadcast.recovery?.phase==="starting"?"Windows accepted the start. Waiting for the controller…":
+              connectionPending?"Start requested. Waiting for Diana…":
+              broadcast.recovery?.relay_online?"Start the controller remotely from this browser.":
+              "Remote starter offline. It must be installed once on Diana, and Diana must be awake and signed in."
+            )}
           </p>
           <details className="mt-1 text-xs text-fg-muted">
-            <summary className="cursor-pointer">Controller task missing?</summary>
-            <a className="underline" href="https://raw.githubusercontent.com/SULT66/OneDealTheDay/main/scripts/install-odd-live-button-control.ps1" target="_blank" rel="noreferrer">Original controller setup</a>
+            <summary className="cursor-pointer">Options on Diana’s Windows PC</summary>
+            <a className="underline" href="onedailydrop-diana://connect">Open the local connector</a>
+            {" · "}<a className="underline" href="/downloads/Connect-Diana.vbs" download>Download the local connector</a>
+            {" · "}<a className="underline" href="https://raw.githubusercontent.com/SULT66/OneDealTheDay/main/scripts/install-odd-live-button-control.ps1" target="_blank" rel="noreferrer">Original controller setup</a>
           </details>
-          {connectionAttempt>0?<p role="status" className="mt-2 text-xs text-fg-muted">
-            {connectionTimedOut?"Diana has not checked in. Make sure the connector is installed and allow it to open from the browser.":"Allow the browser to open the connector. Waiting for Diana to check in…"}
-          </p>:null}
         </div>
-        <a href="onedailydrop-diana://connect" onClick={()=>{
-          setConnectionTimedOut(false);
-          setConnectionAttempt(Date.now());
-        }} className="rounded-full bg-lime px-4 py-2 text-sm font-bold text-ink">Connect Diana</a>
+        <button type="button" disabled={connectionBusy||connectionPending||!broadcast.recovery?.relay_online}
+          onClick={()=>void connectDiana()} className="rounded-full bg-lime px-4 py-2 text-sm font-bold text-ink disabled:opacity-50">
+          {connectionBusy||connectionPending?"Connecting…":"Connect Diana"}
+        </button>
       </section>:null}
       {broadcast?.rotation?<section aria-label="Automatic rotation" className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border p-4">
         <div>
