@@ -15,7 +15,7 @@ type Dashboard = {
   now: number; since: number; measurementSince: number;
   control: { controller_online: boolean; actual_state: string; desired_state: string; last_seen: string | null; detail: string };
   current: { id: number; title: string | null; end: string | null; phase: string; position: Position | null; error?: string } | null;
-  rotation: { enabled: boolean; selected: number; scripted: number; started: number; detail: string } | null;
+  rotation: { enabled: boolean; day: string; selected: number; scripted: number; started: number; aired?: number; detail: string } | null;
   audience: { visitors: number; live: number; peak: number | null; viewers: number; unverified: number; watch_ms: number; clicks: number; stalls: number };
   subscriptions: { active: number; opted_out: number; new_opt_ins: number; attempts: number; accepted: number };
   mail: { ts: number; show_id: number | null; recipient: string; accepted: number }[];
@@ -137,14 +137,15 @@ export function LiveDashboard({ adminKey, active }: { adminKey: string; active: 
       <section className={styles.split}>
         <Panel title="Product rotation">
           {rotation ? <>
-            <div className={styles.progress} role="progressbar" aria-label="Products started" aria-valuenow={rotation.started} aria-valuemax={rotation.selected || 1}>
-              <span style={{ width: `${rotation.selected ? rotation.started / rotation.selected * 100 : 0}%` }} />
+            <div className={styles.progress} role="progressbar" aria-label="Products with confirmed playback" aria-valuenow={rotation.aired} aria-valuemax={rotation.selected || 1}>
+              <span style={{ width: `${rotation.selected ? (rotation.aired ?? 0) / rotation.selected * 100 : 0}%` }} />
             </div>
             <dl className={styles.facts}>
               <Fact label="Automatic rotation" value={rotation.enabled ? "On" : "Off"} />
-              <Fact label="Started today" value={`${rotation.started} / ${rotation.selected}`} />
-              <Fact label="Yet to start" value={num(rotation.selected - rotation.started)} />
-              <Fact label="Scripts ready" value={`${rotation.scripted} / ${rotation.selected}`} />
+              <Fact label="Lineup date" value={rotation.day} />
+              <Fact label="Playback confirmed" value={typeof rotation.aired==="number"?`${rotation.aired} / ${rotation.selected}`:"—"} />
+              <Fact label="Attempted" value={`${rotation.started} / ${rotation.selected}`} />
+              <Fact label="Scripts written" value={`${rotation.scripted} / ${rotation.selected}`} />
             </dl>
           </> : <p>No automatic rotation for this market.</p>}
         </Panel>
