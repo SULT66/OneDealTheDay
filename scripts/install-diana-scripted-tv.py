@@ -22,6 +22,11 @@ class ScriptLengthError(ValueError):
         self.measured_ms = measured_ms
 
 
+# Small timing corrections happen before lip sync. Preserve the preferred
+# voice cadence by regenerating only when the measured read is farther out.
+ROTATION_MAX_TIMING_ADJUSTMENT = 0.10
+
+
 def synthesize_script(synthesize, phrases, job, rate_percent=2):
     def synthesize_part(item):
         index, phrase = item
@@ -83,27 +88,32 @@ def request_rotation_revision(base, key, lease, target_ms, words, measured_ms):
     return result
 
 
-def rotation_speech(synthesize, text, split_phrases, job, target_ms, revise=None):
+def rotation_speech(synthesize, text, split_phrases, job, target_ms, revise=None, *, natural_speech=None):
     """Measure the unmodified voice and adjust text before lip sync."""
     revision = None
     for attempt in range(3 if revise else 1):
         phrases = split_phrases(text)
         if not 2 <= len(phrases) <= 420:
             raise ValueError("SCRIPT_SEGMENT_LIMIT")
-        trial = job / f"natural-{attempt}"
-        trial.mkdir()
-        speech = synthesize_script(synthesize, phrases, trial)
+        if attempt == 0 and natural_speech is not None:
+            speech = natural_speech
+        else:
+            trial = job / f"natural-{attempt}"
+            trial.mkdir()
+            speech = synthesize_script(synthesize, phrases, trial)
         measured_ms = round(sum(samples for _, samples in speech) / 48)
         print("ROTATION_NATURAL_SPEECH", f"attempt={attempt + 1}",
               f"recorded_ms={measured_ms}", f"target_ms={target_ms}", flush=True)
-        if 0.95 <= measured_ms / target_ms <= 1.05:
+        if abs(measured_ms - target_ms) <= target_ms * ROTATION_MAX_TIMING_ADJUSTMENT:
             return fit_speech(speech, target_ms), phrases, revision
         if revise is None or attempt == 2:
             raise ScriptLengthError(
                 f"Natural speech is {measured_ms/1000:.1f}s; expected {target_ms/1000:.1f}s",
                 measured_ms,
             )
-        revision = revise(len(text.split()), measured_ms)
+        revision = retry_script_request(
+            lambda: revise(len(text.split()), measured_ms), "ROTATION_SCRIPT_REVISION_RETRY", attempt + 1,
+        )
         text = revision["script_text"]
 
 
