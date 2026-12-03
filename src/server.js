@@ -4482,6 +4482,29 @@ app.post("/api/odd-tv/worker/rotation-next",oddWorkerAuth,(req,res)=>{
   if(!oddTvEnabled||!Number.isSafeInteger(id)||id<=0)return res.json({next:null});
   return res.json({next:oddTvRotation.nextSpeech(db,id)});
 });
+app.post("/api/odd-tv/worker/rotation-script-fit",oddWorkerAuth,async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  const key=String(req.body?.drop_key||"");
+  const id=Number(key.match(/^tv:([0-9]+)$/)?.[1]);
+  if(!oddTvEnabled||!Number.isSafeInteger(id)||id<=0)return res.status(400).json({error:"Invalid show identifier."});
+  const lease=oddTvLeases.check(key,req.body?.lease_token);
+  if(lease?.metadata?.opening!==true)return res.status(409).json({error:"Opening lease expired or invalid."});
+  const {words,measured_ms:measuredMs,narration_ms:narrationMs}=req.body;
+  if(!Number.isSafeInteger(words)||words<20||words>5000||!Number.isSafeInteger(measuredMs)||
+    measuredMs<30_000||measuredMs>1_800_000||![588_000,600_000].includes(narrationMs))
+    return res.status(400).json({error:"Invalid speech measurements."});
+  const show=db.prepare("SELECT * FROM odd_tv_shows WHERE id=? AND status='live'").get(id);
+  if(!show)return res.status(409).json({error:"Show is no longer preparing."});
+  try{
+    const revision=await oddTvRotation.reviseSpeech(db,show,{words,measuredMs,narrationMs,generateScript:generateOddTvScript});
+    if(!revision||!oddTvLeases.check(key,req.body.lease_token))
+      return res.status(409).json({error:"Show is no longer preparing."});
+    return res.json(revision);
+  }catch(error){
+    console.warn("[odd-tv] timed script generation failed",error.name);
+    return res.status(503).json({error:"Unable to adjust script length."});
+  }
+});
 app.post("/api/odd-tv/worker/prepared",oddWorkerAuth,(req,res)=>{
   res.set("Cache-Control","no-store");
   const id=Number(String(req.body?.drop_key||"").match(/^tv:([0-9]+)$/)?.[1]);
@@ -4500,7 +4523,15 @@ app.post("/api/odd-tv/worker/prepared",oddWorkerAuth,(req,res)=>{
         oddTvLeases.release(key,token,{keepForAck:true});
         return res.json({ok:true,held:true});
       }
-      const timing=oddTv.prepareScriptedShow(db,show,req.body?.presentation_duration_ms);
+      const revision=req.body?.rotation_script;
+      if(revision!=null&&![revision?.draft,revision?.script_text].every(text=>
+        typeof text==="string"&&text.length>=20&&text.length<=oddTv.SCRIPT_MAX_CHARS))
+        return res.status(400).json({error:"Invalid timed script."});
+      const timing=db.transaction(()=>{
+        const prepared=oddTv.prepareScriptedShow(db,show,req.body?.presentation_duration_ms);
+        if(revision)oddTvRotation.saveTimedSpeech(db,id,revision);
+        return prepared;
+      })();
       return res.json({ok:true,play_after:timing.start_at,...timing});
     }catch(error){return res.status(409).json({error:error.message});}
   }

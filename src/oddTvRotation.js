@@ -169,6 +169,36 @@ function offerReadout(db,script,product) {
   return paragraphs.join("\n\n");
 }
 
+function airingEntry(db,showId) {
+  return db.prepare(`
+    SELECT r.* FROM odd_tv_rotation_airings a JOIN odd_tv_rotation_entries r
+      ON r.market=a.market AND r.day=a.day AND r.product_id=a.product_id
+    WHERE a.show_id=?
+  `).get(showId);
+}
+
+const countWords=text=>String(text||"").trim().split(/\s+/).filter(Boolean).length;
+
+async function reviseSpeech(db,show,{words,measuredMs,narrationMs,generateScript,now=Date.now()}) {
+  const entry=airingEntry(db,show.id);
+  if(!entry||!show.script_text||show.qna_start_at||!active(db,show.market))return null;
+  const {product}=tv.productById(db,show,entry.product_id,now);
+  if(!product)return null;
+  const readoutWords=Math.max(0,countWords(show.script_text)-countWords(entry.script));
+  const targetWords=Math.max(800,Math.min(2400,Math.round(words*narrationMs/measuredMs-readoutWords)));
+  const draft=await generateScript(product,SEGMENT_MINUTES,{includeOfferReadout:true,targetWords});
+  return {draft,script_text:offerReadout(db,draft,product)};
+}
+
+function saveTimedSpeech(db,showId,{draft,script_text}) {
+  const entry=airingEntry(db,showId);
+  if(!entry)throw new Error("Show is not in the rotation.");
+  db.prepare("UPDATE odd_tv_shows SET script_text=? WHERE id=?").run(script_text,showId);
+  db.prepare(`UPDATE odd_tv_rotation_entries SET script=?,script_minutes=?,script_words_per_minute=?,script_style_version=?
+    WHERE market=? AND day=? AND product_id=?`)
+    .run(draft,SEGMENT_MINUTES,ROTATION_WORDS_PER_MINUTE,SCRIPT_STYLE_VERSION,entry.market,entry.day,entry.product_id);
+}
+
 function position(db,showId) {
   return db.prepare(`
     SELECT r.position+1 AS product_index,
@@ -265,4 +295,4 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
   };
 }
 
-module.exports={init,status,control,active,toggle,createRunner,dayInMarket,position,nextSpeech,playback};
+module.exports={init,status,control,active,toggle,createRunner,dayInMarket,position,nextSpeech,playback,reviseSpeech,saveTimedSpeech};

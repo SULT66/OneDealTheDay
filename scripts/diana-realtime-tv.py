@@ -299,7 +299,7 @@ def presentation_phrases(scripted, text):
 
 
 def speech_key(text, target_ms):
-    return sha256(f"{target_ms}\n{text}".encode()).hexdigest()
+    return sha256(f"natural-v1\n{target_ms}\n{text}".encode()).hexdigest()
 
 
 def take_prefetched_speech(cache, work, text, target_ms, phrase_count):
@@ -341,7 +341,9 @@ def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output,
             return
         with TemporaryDirectory(prefix="rotation-prefetch-", dir=output) as directory:
             work = Path(directory)
-            speech = scripted.timed_script(synthesize, phrases, work, narration_ms)
+            speech, _, _ = scripted.rotation_speech(
+                synthesize, text, lambda value: presentation_phrases(scripted, value), work, narration_ms,
+            )
             if stopping.is_set():
                 return
             staged = work / "ready"
@@ -385,11 +387,21 @@ def prepare_realtime(worker, base, key, response):
         with TemporaryDirectory(prefix="rt-", dir=output) as root, TemporaryDirectory(prefix="odd-gpu-") as scratch:
             work = Path(root)
             speech = None
-            if response.get("rotation_prefetch"):
+            revision = None
+            rotation = response.get("rotation_prefetch") is True
+            if rotation:
                 speech = take_prefetched_speech(output / "rotation-next-speech", work, text, narration_ms, len(phrases))
                 if speech is not None:
                     print("REALTIME_PREFETCHED_SPEECH_USED", show_id, flush=True)
-            if speech is None:
+            if speech is None and rotation:
+                def revise(words, measured_ms):
+                    return scripted.request_rotation_revision(base, key, lease, narration_ms, words, measured_ms)
+
+                speech, phrases, revision = scripted.rotation_speech(
+                    worker["synthesize_azure"], text, lambda value: presentation_phrases(scripted, value),
+                    work, narration_ms, revise,
+                )
+            elif speech is None:
                 speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, narration_ms)
             python = helper.ROOT / ".venv-tensorrt-test/bin/python"
             with renderer(helper, Path(scratch), python) as runtime, socket.socket(socket.AF_UNIX) as listener:
@@ -413,9 +425,11 @@ def prepare_realtime(worker, base, key, response):
                     sock = work / "tv.sock"
                     listener.bind(str(sock))
                     listener.listen(1)
+                    prepared = {**lease, "presentation_duration_ms": target_ms}
+                    if revision is not None:
+                        prepared["rotation_script"] = revision
                     timing = scripted.retry_script_request(
-                        lambda: post(base, "/api/odd-tv/worker/prepared", key,
-                                     {**lease, "presentation_duration_ms": target_ms}),
+                        lambda: post(base, "/api/odd-tv/worker/prepared", key, prepared),
                         "REALTIME_PREPARE_RETRY", show_id,
                     )
                     public_timing_set = True

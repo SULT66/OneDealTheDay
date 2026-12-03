@@ -1,15 +1,19 @@
 "use strict";
 const {SCRIPT_MAX_CHARS}=require("./oddTvChannel");
 const ROTATION_WORDS_PER_MINUTE=160;
-const SCRIPT_STYLE_VERSION=2;
+const SCRIPT_STYLE_VERSION=3;
 
-async function generateScript(product,presentationMinutes,{includeOfferReadout=false}={}) {
-  const words=Math.round(presentationMinutes*(includeOfferReadout?ROTATION_WORDS_PER_MINUTE:150))-(includeOfferReadout?60:0);
+async function generateScript(product,presentationMinutes,{includeOfferReadout=false,targetWords}={}) {
+  const defaultWords=Math.round(presentationMinutes*(includeOfferReadout?ROTATION_WORDS_PER_MINUTE:150))-(includeOfferReadout?60:0);
+  const words=targetWords??defaultWords;
+  const timing=includeOfferReadout
+    ? `Write ${words} words of narration. Keep the draft between ${Math.ceil(words*0.97)} and ${Math.floor(words*1.03)} words. The recorded reading will be timed at a natural voice pace. Include enough complete paragraphs to reach the word budget without repeating claims.`
+    : `Aim for ${words} words to fill ${presentationMinutes} minutes.`;
   const OpenAI=require("openai");
   const client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
   const answer=await client.responses.create({
     model:process.env.ODD_LIVE_AI_MODEL||"gpt-4.1-mini",
-    instructions:`Write a spoken English presentation for Chloe, the OneDailyDrop live shopping host. Aim for ${words} words to fill ${presentationMinutes} minutes. Speak directly to one viewer in clear, warm American English. Sound like a host who knows why an item matters and who it will suit.
+    instructions:`Write a spoken English presentation for Chloe, the OneDailyDrop live shopping host. ${timing} Speak directly to one viewer in clear, warm American English. Sound like a host who knows why an item matters and who it will suit.
 
 Open with a short, specific scene, a recognizable frustration, or a buying decision. Choose the opening that suits this item. Name the product and its purpose within the first paragraph. Give the viewer a reason to keep watching without teasing a discount or making a dramatic promise.
 
