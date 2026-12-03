@@ -299,7 +299,7 @@ def presentation_phrases(scripted, text):
 
 
 def speech_key(text, target_ms):
-    return sha256(f"natural-v1\n{target_ms}\n{text}".encode()).hexdigest()
+    return sha256(f"natural-v2\n{target_ms}\n{text}".encode()).hexdigest()
 
 
 def take_prefetched_speech(cache, work, text, target_ms, phrase_count):
@@ -311,10 +311,12 @@ def take_prefetched_speech(cache, work, text, target_ms, phrase_count):
         speech = work / "prefetched"
         for index, count in enumerate(metadata["samples"]):
             with wave.open(str(cache / f"{index}.wav"), "rb") as audio:
-                if audio.getnframes() != count or count <= 0:
+                if (audio.getnframes() != count or count <= 0
+                        or (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (48000, 1, 2)):
                     return None
         cache.rename(speech)
-        return [(speech / f"{index}.wav", count) for index, count in enumerate(metadata["samples"])]
+        parts = [(speech / f"{index}.wav", count) for index, count in enumerate(metadata["samples"])]
+        return parts, metadata.get("fitted") is True
     except (OSError, ValueError, KeyError, TypeError, EOFError, wave.Error):
         return None
 
@@ -341,9 +343,17 @@ def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output,
             return
         with TemporaryDirectory(prefix="rotation-prefetch-", dir=output) as directory:
             work = Path(directory)
-            speech, _, _ = scripted.rotation_speech(
-                synthesize, text, lambda value: presentation_phrases(scripted, value), work, narration_ms,
-            )
+            natural = scripted.synthesize_script(synthesize, phrases, work)
+            try:
+                speech, _, _ = scripted.rotation_speech(
+                    synthesize, text, lambda value: phrases, work, narration_ms, natural_speech=natural,
+                )
+                fitted = True
+            except scripted.ScriptLengthError:
+                # Keep the measured take so the opening job can revise the
+                # text immediately if the next product needs a different read.
+                speech = natural
+                fitted = False
             if stopping.is_set():
                 return
             staged = work / "ready"
@@ -351,13 +361,13 @@ def prefetch_next_speech(post, base, key, show_id, scripted, synthesize, output,
             for index, (wav, _) in enumerate(speech):
                 wav.rename(staged / f"{index}.wav")
             (staged / "speech.json").write_text(json.dumps({
-                "key": speech_key(text, narration_ms), "samples": [count for _, count in speech],
+                "key": speech_key(text, narration_ms), "samples": [count for _, count in speech], "fitted": fitted,
             }))
             cache = output / "rotation-next-speech"
             if cache.exists():
                 shutil.rmtree(cache)
             staged.rename(cache)
-            print("REALTIME_NEXT_SPEECH_READY", show_id, flush=True)
+            print("REALTIME_NEXT_SPEECH_READY" if fitted else "REALTIME_NEXT_SPEECH_MEASURED", show_id, flush=True)
     except Exception as error:
         print("REALTIME_NEXT_SPEECH_FAILED", show_id, type(error).__name__, flush=True)
 
@@ -387,11 +397,17 @@ def prepare_realtime(worker, base, key, response):
         with TemporaryDirectory(prefix="rt-", dir=output) as root, TemporaryDirectory(prefix="odd-gpu-") as scratch:
             work = Path(root)
             speech = None
+            natural = None
             revision = None
             rotation = response.get("rotation_prefetch") is True
             if rotation:
-                speech = take_prefetched_speech(output / "rotation-next-speech", work, text, narration_ms, len(phrases))
-                if speech is not None:
+                prefetched = take_prefetched_speech(output / "rotation-next-speech", work, text, narration_ms, len(phrases))
+                if prefetched is not None:
+                    parts, fitted = prefetched
+                    if fitted:
+                        speech = parts
+                    else:
+                        natural = parts
                     print("REALTIME_PREFETCHED_SPEECH_USED", show_id, flush=True)
             if speech is None and rotation:
                 def revise(words, measured_ms):
@@ -399,7 +415,7 @@ def prepare_realtime(worker, base, key, response):
 
                 speech, phrases, revision = scripted.rotation_speech(
                     worker["synthesize_azure"], text, lambda value: presentation_phrases(scripted, value),
-                    work, narration_ms, revise,
+                    work, narration_ms, revise, natural_speech=natural,
                 )
             elif speech is None:
                 speech = scripted.timed_script(worker["synthesize_azure"], phrases, work, narration_ms)
