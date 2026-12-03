@@ -74,6 +74,10 @@ test("rotation is opt-in, prepares ten unique eligible products, and repeats sav
   for(let i=0;i<12;i++)await runner();
   assert.equal(calls(),10);
   assert.equal(rotation.status(db,timezone,start).scripted,10);
+  assert.equal(rotation.status(db,timezone,start).started,1);
+  assert.equal(rotation.status(db,timezone,start).aired,0);
+  assert.equal(tv.markProductPresented(db,first.id,JSON.parse(first.product_ids)[0],start+10000),true);
+  assert.equal(rotation.status(db,timezone,start).aired,1);
   const prefetched=rotation.nextSpeech(db,first.id,start+10000);
   assert.equal(prefetched.presentation_target_ms,600000);
   const endShow=db.prepare("UPDATE odd_tv_shows SET status='ended' WHERE status='live'");
@@ -86,6 +90,9 @@ test("rotation is opt-in, prepares ten unique eligible products, and repeats sav
   const items=db.prepare("SELECT product_id FROM odd_tv_rotation_airings ORDER BY show_id").all().map(x=>x.product_id);
   assert.equal(new Set(items.slice(0,10)).size,10);
   assert.equal(items[0],items[10]);
+  const repeat=db.prepare("SELECT id FROM odd_tv_shows WHERE status='live'").get();
+  assert.equal(tv.markProductPresented(db,repeat.id,items[10],start+20000),true);
+  assert.equal(rotation.status(db,timezone,start).aired,1);
   assert.equal(calls(),10);
   assert.ok(!items.includes(15));
   rotation.toggle(db,{enabled:false,now:start+25000});
