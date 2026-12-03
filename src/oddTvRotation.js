@@ -6,7 +6,7 @@ const {sourceSql,uniqueProductsInOrder}=require("./publicCatalog");
 
 const DAILY_PRODUCTS=10;
 const SEGMENT_MINUTES=10;
-const PREPARATION_TIMEOUT=15*60*1000;
+const PREPARATION_TIMEOUT=30*60*1000;
 const RETRY_DELAY=15*60*1000;
 
 function init(db) {
