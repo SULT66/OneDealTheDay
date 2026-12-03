@@ -54,3 +54,14 @@ export function recordLiveDropEvent(dropKey: string, eventType: string) {
     keepalive: true,
   }).catch(() => {});
 }
+
+export type LiveTvEvent = "visit" | "playing" | "pause" | "stall" | "iframe" | "click";
+
+export function recordLiveTvEvent(market: string, event: LiveTvEvent, showId = 0) {
+  void fetch("/api/odd-tv/analytics", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ market, event, show_id: showId, session_id: analyticsSessionId() }),
+    keepalive: true,
+  }).catch(() => {});
+}

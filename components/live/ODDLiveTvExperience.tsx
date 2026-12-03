@@ -3,7 +3,7 @@
 import {useCallback,useEffect,useRef,useState,type ReactNode} from "react";
 import styles from "./ODDLiveChannel.module.css";
 import {ODDLiveVideo} from "./ODDLiveVideo";
-import {analyticsSessionId} from "@/lib/analyticsSession";
+import {analyticsSessionId,recordLiveTvEvent} from "@/lib/analyticsSession";
 
 type Product = {
   id:number;title:string;brand:string|null;retailer_name:string|null;
@@ -94,7 +94,7 @@ export function ODDLiveTvExperience({
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={styles.stage}>
-        <ODDLiveVideo embedUrl={embedUrl} reconnecting={reconnecting} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
+        <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
         <div className={styles.onAir}>
           <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
             <span className={styles.statusDot} aria-hidden="true"/>{reconnecting?"Reconnecting…":show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
@@ -110,7 +110,7 @@ export function ODDLiveTvExperience({
                 <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
                 <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
               </div>:null}
-              {!compact&&product.affiliate_url?<a href={product.affiliate_url} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
+              {!compact&&product.affiliate_url?<a href={product.affiliate_url} onClick={()=>{if(show)recordLiveTvEvent(market,"click",show.show_id);}} onAuxClick={event=>{if(show&&event.button===1)recordLiveTvEvent(market,"click",show.show_id);}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
             </section>
           ):null}
         </div>
