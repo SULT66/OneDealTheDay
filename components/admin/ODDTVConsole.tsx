@@ -38,6 +38,8 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
   const [retryShowId,setRetryShowId]=useState<number|null>(null);
   const [broadcast,setBroadcast]=useState<BroadcastStatus|null>(null);
   const [controlBusy,setControlBusy]=useState(false);
+  const [connectionAttempt,setConnectionAttempt]=useState(0);
+  const [connectionTimedOut,setConnectionTimedOut]=useState(false);
   const [script,setScript]=useState("");
   const [scheduledAt,setScheduledAt]=useState("");
   const [readyStartAt,setReadyStartAt]=useState("");
@@ -137,6 +139,13 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
     return()=>window.clearInterval(timer);
   },[adminKey]);
 
+  useEffect(()=>{
+    if(!connectionAttempt)return;
+    if(broadcast?.controller_online){setConnectionAttempt(0);return;}
+    const timer=window.setTimeout(()=>setConnectionTimedOut(true),30_000);
+    return()=>window.clearTimeout(timer);
+  },[connectionAttempt,broadcast?.controller_online]);
+
   async function setBroadcastState(desired_state:"running"|"stopped") {
     if(!adminKey){setNotice("Enter the admin key above first.");return;}
     setControlBusy(true);setNotice("");
@@ -150,7 +159,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
       if(!response.ok)throw new Error(result.error||"Could not change broadcast state.");
       await refreshBroadcast();
       setNotice(desired_state==="running"
-        ?"Start requested. Diana’s control service will launch the stream."
+        ?(result.controller_online?"Start requested. Diana’s control service will launch the stream.":"Start queued. Use Connect Diana on her Windows PC to bring the controller online.")
         :"Stop requested. Diana’s control service will stop the stream and end the show.");
     }catch(error){
       setNotice(error instanceof Error?error.message:"Could not change broadcast state.");
@@ -293,16 +302,33 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
             {broadcast?(broadcast.controller_online?"Controller online · stream "+broadcast.actual_state:"Controller offline · last state "+broadcast.actual_state):"Enter the admin key to check stream status."}
             {broadcast?.detail?" · "+broadcast.detail:""}
           </p>
-          {broadcast&&!broadcast.controller_online?<p className="mt-1 text-xs text-fg-muted">
-            Start the one-time setup on Diana’s PC:{" "}
-            <a className="underline" href="https://raw.githubusercontent.com/SULT66/OneDealTheDay/main/scripts/install-odd-live-button-control.ps1" target="_blank" rel="noreferrer">download setup</a>.
-          </p>:null}
         </div>
         <div className="flex gap-2">
-          <button type="button" disabled={controlBusy||Boolean(broadcast?.controller_online&&broadcast.desired_state==="running"&&broadcast.actual_state!=="error")} onClick={()=>void setBroadcastState("running")} className="rounded-full border border-border px-4 py-2 text-sm font-semibold text-fg disabled:opacity-50">{controlBusy?"Sending…":"Start stream"}</button>
+          <button type="button" disabled={controlBusy||Boolean(broadcast?.controller_online&&broadcast.desired_state==="running"&&broadcast.actual_state!=="error")} onClick={()=>void setBroadcastState("running")} className="rounded-full border border-border px-4 py-2 text-sm font-semibold text-fg disabled:opacity-50">{controlBusy?"Sending…":broadcast&&!broadcast.controller_online?"Queue stream start":"Start stream"}</button>
           <button type="button" disabled={controlBusy||broadcast?.desired_state==="stopped"} onClick={()=>void setBroadcastState("stopped")} className="rounded-full border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">Stop stream</button>
         </div>
       </div>
+      {broadcast&&!broadcast.controller_online?<section aria-label="Diana connection" className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 p-4">
+        <div>
+          <h3 className="text-sm font-semibold">Diana controller is offline</h3>
+          <p className="mt-1 text-xs text-fg-muted">On Diana’s Windows PC, open this tab and click Connect Diana.</p>
+          <p className="mt-1 text-xs text-fg-muted">
+            First time on this PC?{" "}
+            <a className="underline" href="/downloads/Connect-Diana.vbs" download>Download and open the connector</a>.
+          </p>
+          <details className="mt-1 text-xs text-fg-muted">
+            <summary className="cursor-pointer">Controller task missing?</summary>
+            <a className="underline" href="https://raw.githubusercontent.com/SULT66/OneDealTheDay/main/scripts/install-odd-live-button-control.ps1" target="_blank" rel="noreferrer">Original controller setup</a>
+          </details>
+          {connectionAttempt>0?<p role="status" className="mt-2 text-xs text-fg-muted">
+            {connectionTimedOut?"Diana has not checked in. Make sure the connector is installed and allow it to open from the browser.":"Allow the browser to open the connector. Waiting for Diana to check in…"}
+          </p>:null}
+        </div>
+        <a href="onedailydrop-diana://connect" onClick={()=>{
+          setConnectionTimedOut(false);
+          setConnectionAttempt(Date.now());
+        }} className="rounded-full bg-lime px-4 py-2 text-sm font-bold text-ink">Connect Diana</a>
+      </section>:null}
       {broadcast?.rotation?<section aria-label="Automatic rotation" className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border p-4">
         <div>
           <h3 className="text-sm font-semibold">Automatic rotation</h3>
