@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import time
 from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 import wave
 
 
@@ -66,6 +67,44 @@ def timed_script(synthesize, phrases, job, target_ms):
         return fit_speech(speech, target_ms)
     except ScriptLengthError as error:
         raise ScriptLengthError(str(error), round(original_ms)) from error
+
+
+def request_rotation_revision(base, key, lease, target_ms, words, measured_ms):
+    body = json.dumps({**lease, "words": words, "measured_ms": measured_ms,
+                       "narration_ms": target_ms}).encode("utf-8")
+    request = Request(
+        base + "/api/odd-tv/worker/rotation-script-fit", data=body, method="POST",
+        headers={"Content-Type": "application/json", "X-ODD-Worker-Key": key},
+    )
+    with urlopen(request, timeout=100) as response:
+        result = json.load(response)
+    if not all(isinstance(result.get(name), str) and result[name].strip() for name in ("draft", "script_text")):
+        raise ValueError("INVALID_ROTATION_SCRIPT_REVISION")
+    return result
+
+
+def rotation_speech(synthesize, text, split_phrases, job, target_ms, revise=None):
+    """Measure the unmodified voice and adjust text before lip sync."""
+    revision = None
+    for attempt in range(3 if revise else 1):
+        phrases = split_phrases(text)
+        if not 2 <= len(phrases) <= 420:
+            raise ValueError("SCRIPT_SEGMENT_LIMIT")
+        trial = job / f"natural-{attempt}"
+        trial.mkdir()
+        speech = synthesize_script(synthesize, phrases, trial)
+        measured_ms = round(sum(samples for _, samples in speech) / 48)
+        print("ROTATION_NATURAL_SPEECH", f"attempt={attempt + 1}",
+              f"recorded_ms={measured_ms}", f"target_ms={target_ms}", flush=True)
+        if 0.95 <= measured_ms / target_ms <= 1.05:
+            return fit_speech(speech, target_ms), phrases, revision
+        if revise is None or attempt == 2:
+            raise ScriptLengthError(
+                f"Natural speech is {measured_ms/1000:.1f}s; expected {target_ms/1000:.1f}s",
+                measured_ms,
+            )
+        revision = revise(len(text.split()), measured_ms)
+        text = revision["script_text"]
 
 
 def fit_speech(parts, target_ms):
@@ -231,7 +270,7 @@ def choose_adaptive_job(path, info, ready, environ):
     return path, info
 
 
-def render_presentation(worker, response, manifest, fingerprint):
+def render_presentation(worker, response, manifest, fingerprint, revise=None):
     output = worker["OUTPUT"]
     try:
         cached = json.loads(manifest.read_text())
@@ -262,7 +301,17 @@ def render_presentation(worker, response, manifest, fingerprint):
     if not phrases or len(phrases) > (420 if slots is not None else 160):
         raise ValueError("SCRIPT_SEGMENT_LIMIT")
     started = time.monotonic()
-    if slots:
+    revision = None
+    if revise is not None:
+        def split_rotation(text):
+            return combine_short_sentences(
+                [phrase.strip() for phrase in re.split(r"(?<=[.!?])\s+|\n+", text.strip()) if phrase.strip()]
+            )
+        natural, phrases, revision = rotation_speech(
+            worker["synthesize_azure"], response["script_text"], split_rotation, job, target_ms, revise,
+        )
+        speech = [(wav, samples, None) for wav, samples in natural]
+    elif slots:
         speech = list(adaptive_presentation(worker["synthesize_azure"], phrases, job, target_ms, slots))
     else:
         speech = [(wav, samples, None) for wav, samples in timed_script(worker["synthesize_azure"], phrases, job, target_ms)]
@@ -290,6 +339,8 @@ def render_presentation(worker, response, manifest, fingerprint):
         clips.append(metadata)
 
     cached = {"fingerprint": fingerprint, "clips": clips, "duration_ms": round(duration * 1000)}
+    if revision is not None:
+        cached["rotation_script"] = revision
     staging = job / manifest.name
     staging.write_text(json.dumps(cached))
     staging.replace(manifest)
@@ -312,14 +363,24 @@ def prepare_presentation(worker, base, key, response):
     show_id = response["show_id"]
     slots = response.get("adaptive_slots")
     manifest = output / f"script-{show_id}-prepared.json"
-    fingerprint = sha256(json.dumps([response["script_text"], response.get("presentation_target_ms"), slots]).encode()).hexdigest()
+    rotation = response.get("rotation_prefetch") is True and slots == []
+    fingerprint = sha256(json.dumps([
+        response["script_text"], response.get("presentation_target_ms"), slots,
+        *(["natural-v1"] if rotation else []),
+    ]).encode()).hexdigest()
+
+    def revise(words, measured_ms):
+        return request_rotation_revision(base, key, lease, response["presentation_target_ms"], words, measured_ms)
+
     published = []
     confirming = False
     try:
-        cached = render_presentation(worker, response, manifest, fingerprint)
+        cached = render_presentation(worker, response, manifest, fingerprint, revise if rotation else None)
 
         prepared = {**lease, "presentation_duration_ms": cached["duration_ms"],
                     "hold_for_release": bool(response.get("hold_for_release"))}
+        if cached.get("rotation_script"):
+            prepared["rotation_script"] = cached["rotation_script"]
         confirming = True
         timing = retry_script_request(
             lambda: post(base, "/api/odd-tv/worker/prepared", key, prepared),

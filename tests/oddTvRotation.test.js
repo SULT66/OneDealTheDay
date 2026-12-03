@@ -165,3 +165,28 @@ test("a ten-minute script in the old style is refreshed while keeping its lineup
   assert.doesNotMatch(show.script_text,/previous style/);
   assert.equal(rotation.position(db,show.id).product_index,3);
 });
+
+test("rotation recalculates narration words from the natural audio and reuses the fitted draft",async t=>{
+  const {db,runner,at}=setup(t);
+  at(start);
+  rotation.toggle(db,{enabled:true,market:"us",now:start});
+  await runner();
+  await runner();
+  const show=db.prepare("SELECT * FROM odd_tv_shows WHERE status='live'").get();
+  const entry=db.prepare("SELECT script FROM odd_tv_rotation_entries WHERE product_id=?").get(JSON.parse(show.product_ids)[0]);
+  const readoutWords=show.script_text.split(/\s+/).length-entry.script.split(/\s+/).length;
+  const replacement=await rotation.reviseSpeech(db,show,{
+    words:1200,measuredMs:480000,narrationMs:588000,now:start,
+    generateScript:async(product,minutes,options)=>{
+      assert.ok(product.title);
+      assert.equal(minutes,10);
+      assert.deepEqual(options,{includeOfferReadout:true,targetWords:1470-readoutWords});
+      return "A revised presentation with a measurable reading time.\n\nTap Shop this find.";
+    },
+  });
+  assert.match(replacement.script_text,/\$29\.99/);
+  assert.notEqual(replacement.script_text,show.script_text);
+  rotation.saveTimedSpeech(db,show.id,replacement);
+  assert.equal(db.prepare("SELECT script_text FROM odd_tv_shows WHERE id=?").get(show.id).script_text,replacement.script_text);
+  assert.equal(db.prepare("SELECT script FROM odd_tv_rotation_entries WHERE product_id=?").get(JSON.parse(show.product_ids)[0]).script,replacement.draft);
+});
