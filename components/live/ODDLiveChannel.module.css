@@ -100,6 +100,71 @@
 .lineupCard a:hover,.lineupControls button:hover,.photoControls button:hover { color:var(--ink); background:#d5ff86; }
 .lineupCard a:focus-visible,.lineupControls button:focus-visible,.photoControls button:focus-visible,.stageTicker:focus-visible { outline:2px solid white; outline-offset:2px; }
 @media (prefers-reduced-motion:reduce) { .tickerMotion { animation:none; } .tickerMotion span+span { display:none; } .interlude video { visibility:hidden; } .interlude { background:linear-gradient(115deg,#182917,#0f160f); } }
+@container (width > 680px) {
+  :is(.fullscreen, .expanded) .onAir {
+    top:1.6cqw;
+    right:1.6cqw;
+    width:27cqw;
+    gap:.48cqw;
+  }
+  :is(.fullscreen, .expanded) :is(.liveBadge, .offlineBadge) {
+    padding:.42cqw .85cqw;
+    font-size:max(12px,1.45cqw);
+    gap:.55cqw;
+  }
+  :is(.fullscreen, .expanded) .statusDot { width:.62cqw; }
+  :is(.fullscreen, .expanded) :is(.productPosition, .viewers) {
+    padding:.22cqw .55cqw;
+    font-size:max(11px,1.05cqw);
+    line-height:1.2;
+  }
+  :is(.fullscreen, .expanded) .viewers svg { width:1.05cqw; height:auto; }
+  :is(.fullscreen, .expanded) :is(.liveClock, .countdown) { padding:.55cqw .85cqw; }
+  :is(.fullscreen, .expanded) .clockGroup strong { font-size:3.4cqw; }
+  :is(.fullscreen, .expanded) .liveClock strong { font-size:2.15cqw; }
+  :is(.fullscreen, .expanded) :is(.clockGroup span, .priceLabel, .referencePrice, .offerSavings, .onScreenStore) {
+    font-size:max(10px,1.1cqw);
+    line-height:1.15;
+  }
+  :is(.fullscreen, .expanded) .offerPrices,
+  :is(.fullscreen, .expanded) .onScreenProduct {
+    gap:.45cqw;
+    padding:.65cqw .75cqw;
+  }
+  :is(.fullscreen, .expanded) .price { font-size:3.05cqw; }
+  :is(.fullscreen, .expanded) .onScreenImage { height:14.5cqw; }
+  :is(.fullscreen, .expanded) .photoControls { font-size:max(11px,.9cqw); }
+  :is(.fullscreen, .expanded) .photoControls button {
+    width:max(27px,2.25cqw);
+    height:max(27px,2.25cqw);
+    font-size:max(19px,1.45cqw);
+  }
+  :is(.fullscreen, .expanded) .onScreenTitle { font-size:max(12px,1.47cqw); }
+  :is(.fullscreen, .expanded) .onScreenShop {
+    min-height:max(40px,3.55cqw);
+    padding-inline:.85cqw;
+    font-size:max(13px,1.45cqw);
+  }
+  :is(.fullscreen, .expanded) .onScreenShop svg { width:1.25cqw; height:auto; }
+  :is(.fullscreen, .expanded) .stageTicker {
+    bottom:1.1cqw;
+    left:1.6cqw;
+    right:max(162px,14cqw);
+    min-height:max(34px,2.8cqw);
+    font-size:max(12px,1.15cqw);
+    line-height:1.2;
+  }
+  :is(.fullscreen, .expanded) .tickerBrand { padding:.42cqw .78cqw; }
+  :is(.fullscreen, .expanded) .productInset { bottom:max(54px,4.55cqw); left:1.6cqw; }
+  :is(.fullscreen, .expanded) .toolbar { padding-inline:1.6cqw; padding-bottom:1.1cqw; }
+  :is(.fullscreen, .expanded) .fallbackControls { bottom:max(54px,4cqw); inset-inline-end:1.6cqw; }
+  :is(.fullscreen, .expanded) :is(.controls, .fallbackControls) button {
+    width:max(36px,3cqw);
+    height:max(36px,3cqw);
+  }
+  :is(.fullscreen, .expanded) :is(.controls, .fallbackControls) svg { width:max(16px,1.35cqw); height:auto; }
+  :is(.fullscreen, .expanded) .interludeNext { font-size:max(12px,1.85cqw); }
+}
 @container (max-width:680px) {
   .onAir { width:clamp(85px,28cqw,175px); }
   .stageTicker { bottom:53px; right:clamp(95px,31cqw,190px); }
