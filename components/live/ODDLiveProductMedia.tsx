@@ -19,7 +19,7 @@ export function httpsLink(value:string|null|undefined) {
   } catch { return null; }
 }
 
-export function ProductGallery({photos,title,compact}:{photos:string[];title:string;compact:boolean}) {
+export function ProductGallery({photos,title}:{photos:string[];title:string}) {
   const [index,setIndex]=useState(0);
   const [paused,setPaused]=useState(false);
   const [broken,setBroken]=useState<string[]>([]);
@@ -29,16 +29,16 @@ export function ProductGallery({photos,title,compact}:{photos:string[];title:str
   const photo=available[selected]??"/product-placeholder.svg";
 
   useEffect(()=>{
-    if(compact||paused||total<2||window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    if(paused||total<2||window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
     const timer=window.setInterval(()=>setIndex(current=>(current+1)%total),6000);
     return()=>window.clearInterval(timer);
-  },[compact,paused,total]);
+  },[paused,total]);
 
   return <div className={styles.gallery} onMouseEnter={()=>setPaused(true)} onMouseLeave={()=>setPaused(false)}
     onFocus={()=>setPaused(true)} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setPaused(false);}}>
     <img className={styles.onScreenImage} src={photo} alt={title}
       onError={()=>{if(available[selected])setBroken(previous=>[...previous,photo]);}}/>
-    {!compact&&total>1?<div className={styles.photoControls}>
+    {total>1?<div className={styles.photoControls}>
       <button type="button" aria-label="Previous product photo" onClick={()=>setIndex((selected+total-1)%total)}>‹</button>
       <span aria-label={`Product photo ${selected+1} of ${total}`}>{selected+1} / {total}</span>
       <button type="button" aria-label="Next product photo" onClick={()=>setIndex((selected+1)%total)}>›</button>

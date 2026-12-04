@@ -6,12 +6,12 @@ import { recordLiveTvEvent } from "@/lib/analyticsSession";
 import styles from "./ODDLiveChannel.module.css";
 
 /** Own the video element so landscape framing and audio controls stay usable. */
-export function ODDLiveVideo({ embedUrl, children, fallbackControls, market, showId, reconnecting = false }: {
+export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId, reconnecting = false }: {
   embedUrl: string;
   market: string;
   showId?: number;
   children: ReactNode;
-  fallbackControls?: ReactNode;
+  stageContent?: ReactNode;
   reconnecting?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -148,19 +148,29 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls, market, sho
     source.searchParams.set("autoplay","true");
     source.searchParams.set("muted","false");
     source.searchParams.set("disablepictureinpicture","true");
-    return <><iframe
-      key={fallbackEpoch}
-      src={source.toString()}
-      title="ODD Live shopping television stream"
-      allow="autoplay; fullscreen 'none'; picture-in-picture 'none'"
-      referrerPolicy="strict-origin-when-cross-origin"
-      className={styles.fallbackPlayer}
-    />{fallbackControls?<div className={styles.fallbackControls} role="group" aria-label="Live player layout">{fallbackControls}</div>:null}</>;
+    return <>
+      <div className={styles.stage}>
+        <iframe key={fallbackEpoch}
+          src={source.toString()}
+          title="ODD Live shopping television stream"
+          allow="autoplay; fullscreen 'none'; picture-in-picture 'none'"
+          referrerPolicy="strict-origin-when-cross-origin"
+          className={styles.fallbackPlayer}/>
+        {stageContent}
+      </div>
+      {children?<div className={styles.toolbar}>
+        <div className={styles.controls} role="group" aria-label="Live player layout">{children}</div>
+      </div>:null}
+    </>;
   }
   return <>
-    <video ref={videoRef} className={styles.player} autoPlay muted={muted} playsInline disablePictureInPicture
-      onPlaying={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)}
-      aria-label="ODD Live shopping television stream" />
+    <div className={styles.stage}>
+      <video ref={videoRef} className={styles.player} autoPlay muted={muted} playsInline disablePictureInPicture
+        onPlaying={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)}
+        aria-label="ODD Live shopping television stream" />
+      {!ready?<p className={styles.connecting} role="status">Connecting to the live show…</p>:null}
+      {stageContent}
+    </div>
     <div className={styles.toolbar}>
       <div className={styles.controls} role="group" aria-label="Live player controls">
         <button type="button" onClick={togglePlayback} aria-label={playing?"Pause live video":"Play live video"} title={playing?"Pause":"Play"}>
@@ -177,6 +187,5 @@ export function ODDLiveVideo({ embedUrl, children, fallbackControls, market, sho
         {children}
       </div>
     </div>
-    {!ready?<p className={styles.connecting} role="status">Connecting to the live show…</p>:null}
   </>;
 }
