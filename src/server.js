@@ -1219,6 +1219,8 @@ app.get("/api/live/current", (req, res) => {
     ? oddTv.publicChannelStatus(db,selectedMarket.code,now) : null;
   if(oddTvEnabled&&process.env.ODD_LIVE_EMBED_URL&&tv?.state!=="live"&&oddTvRotation.playback(db,selectedMarket.code,now).standby)
     tv={state:"standby"};
+  const broadcast=tv&&["live","standby"].includes(tv.state)
+    ? oddTv.publicBroadcastInfo(db,selectedMarket.code,now):null;
   res.set("Cache-Control", "no-store").json({
     drop: presented ? {
       ...presented,
@@ -1226,6 +1228,7 @@ app.get("/api/live/current", (req, res) => {
       watching: watchingNow(drop.id),
     } : null,
     tv,
+    broadcast,
     server_now: new Date(now).toISOString(),
   });
 });

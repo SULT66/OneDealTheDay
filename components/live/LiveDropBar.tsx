@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import type { LiveDropView } from "./LiveDropPanel";
+import { liveSiteClock, useLiveSiteStatus } from "./LiveSiteStatus";
+import styles from "./LiveDropBar.module.css";
 import { useCopy } from "@/components/site/CopyProvider";
 
 /*
@@ -22,19 +23,11 @@ import { useCopy } from "@/components/site/CopyProvider";
 
 const DISMISSED_KEY = "odd_live_bar_dismissed";
 
-const countdown = (seconds: number) => {
-  const total = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(total % 60)}` : `${pad(minutes)}:${pad(total % 60)}`;
-};
-
 export function LiveDropBar({ market }: { market: string }) {
   const tr = useCopy();
   const pathname = usePathname();
-  const [drop, setDrop] = useState<LiveDropView | null>(null);
-  const [seconds, setSeconds] = useState<number | null>(null);
+  const { drop, broadcast, seconds } = useLiveSiteStatus();
+  const [paused, setPaused] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
 
   useEffect(() => {
@@ -45,41 +38,38 @@ export function LiveDropBar({ market }: { market: string }) {
     }
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    const check = async () => {
-      const response = await fetch(`/api/live/current?market=${encodeURIComponent(market)}`).catch(() => null);
-      if (cancelled || !response || !response.ok) return;
-      const body = (await response.json().catch(() => ({}))) as { drop?: LiveDropView | null };
-      if (cancelled) return;
-      const view = body.drop || null;
-      setDrop(view);
-      setSeconds(view ? (view.state === "live" ? view.seconds_until_end : view.seconds_until_start) : null);
-    };
-    check();
-    const timer = setInterval(check, 60000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [market]);
+  if (pathname?.replace(/\/$/, "") === `/${market}/live`) return null;
 
-  useEffect(() => {
-    const ticking = setInterval(() => setSeconds((value) => (value == null ? value : Math.max(0, value - 1))), 1000);
-    return () => clearInterval(ticking);
-  }, []);
+  if (broadcast) {
+    const message = broadcast.title ?? "Live shopping is on now";
+    return (
+      <div className={styles.banner}>
+        <div className={styles.inner}>
+          <span className={styles.label}><span aria-hidden="true" />{tr("app.live.stateLive")}</span>
+          <div className={styles.window}>
+            <span className="sr-only">{message}</span>
+            <span className={styles.track} data-paused={paused} aria-hidden="true">
+              <span>{message}</span><span>{message}</span>
+            </span>
+          </div>
+          <button className={styles.pause} type="button" onClick={() => setPaused(value => !value)}
+            aria-label={paused ? "Resume announcement" : "Pause announcement"}>{paused ? "▶" : "Ⅱ"}</button>
+          <Link className={styles.join} href={`/${market}/live`}>{tr("app.bar.joinNow")}</Link>
+        </div>
+      </div>
+    );
+  }
 
   if (!drop || !["upcoming", "waiting", "live"].includes(drop.state)) return null;
-  if (pathname?.startsWith(`/${market}/live`)) return null;
   if (dismissed === drop.drop_key) return null;
 
   const live = drop.state === "live";
   /* Within a day, a clock; further out, the day and hour, which is what
      somebody plans around. */
   const when = live
-    ? `closes in ${countdown(seconds ?? 0)}`
+    ? `closes in ${liveSiteClock(seconds ?? 0)}`
     : (seconds ?? 0) < 24 * 3600
-      ? `starts in ${countdown(seconds ?? 0)}`
+      ? `starts in ${liveSiteClock(seconds ?? 0)}`
       : new Date(drop.start_at).toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" });
 
   return (

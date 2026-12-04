@@ -8,6 +8,7 @@ import { Footer } from "@/components/site/Footer";
 import { DeliaProvider } from "@/components/delia/DeliaContext";
 import { ClickAttribution } from "@/components/site/ClickAttribution";
 import { PageViews } from "@/components/site/PageViews";
+import { LiveSiteStatus } from "@/components/live/LiveSiteStatus";
 import { LiveDropBar } from "@/components/live/LiveDropBar";
 import { ODDLiveSession } from "@/components/live/ODDLiveSession";
 import { CopyProvider } from "@/components/site/CopyProvider";
@@ -42,8 +43,10 @@ export default async function MarketLayout({
       {/* Visitors and where they came from, for the admin numbers. */}
       <PageViews />
       {/* The next Live Drop, above every page while one is on the calendar. */}
-      <LiveDropBar market={market} />
-      <Header market={market} />
+      <LiveSiteStatus key={market} market={market}>
+        <LiveDropBar market={market} />
+        <Header market={market} />
+      </LiveSiteStatus>
       <main id="main" className="flex-1">
         <div className="mx-auto max-w-7xl px-5 py-3 sm:px-8">
           <AffiliateNotice market={market} language={language} />

@@ -101,6 +101,9 @@ export function ODDLiveTvExperience({
   const affiliate=httpsLink(product?.affiliate_url);
   const insetVideo=httpsLink(show?.media?.video_url);
   const trackShop=()=>{if(show)recordLiveTvEvent(market,"click",show.show_id);};
+  const purchase=affiliate?<a href={affiliate} onClick={trackShop}
+    onAuxClick={event=>{if(event.button===1)trackShop();}} target="_blank" rel="noopener sponsored"
+    className={styles.onScreenShop}>Buy now <LiveIcon name="arrow"/></a>:null;
 
   const displayControls=compact?null:<>
     <button type="button" onClick={onFullscreen} aria-label={fullscreen?"Exit full screen":"Full screen"} title={fullscreen?"Exit full screen":"Full screen"}><LiveIcon name="fullscreen"/></button>
@@ -127,14 +130,19 @@ export function ODDLiveTvExperience({
           </div>
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
-          {!compact&&show?.state==="live"&&product?(
+          {compact&&onAir&&product?<section className={styles.miniProduct} aria-label="Featured product">
+            <ProductGallery key={product.id} photos={photos.slice(0,1)} title={product.title}/>
+            <p title={product.title}>{product.title}</p>
+            {purchase}
+          </section>:null}
+          {!compact&&onAir&&product?(
             <section className={styles.onScreenProduct} aria-label="Featured product">
               <ProductGallery key={`${product.id}:${photos.join("|")}`} photos={photos} title={product.title}/>
               <div className={styles.onScreenDetails}>
                 <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
                 <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
               </div>
-              {affiliate?<a href={affiliate} onClick={trackShop} onAuxClick={event=>{if(event.button===1)trackShop();}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Buy now <LiveIcon name="arrow"/></a>:null}
+              {purchase}
             </section>
           ):null}
         </aside>

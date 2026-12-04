@@ -58,7 +58,7 @@
 .controls button { display:grid; place-items:center; width:36px; height:36px; border:1px solid #ffffff60; border-radius:10px; background:#141414e8; color:#fff; cursor:pointer; }
 .controls button:hover { color:var(--ink); background:var(--lime); }
 .controls button:focus-visible,.onScreenShop:focus-visible { outline:3px solid var(--lime); outline-offset:3px; }
-.mini { position:fixed; bottom:12px; right:12px; z-index:80; max-width:360px; width:min(360px,calc(100dvw - 24px),calc((100dvh - 61px) * 1.7778)); margin:0; padding:0; }
+.mini { position:fixed; bottom:12px; right:12px; z-index:80; max-width:360px; width:min(360px,calc(100dvw - 24px),max(190px,calc((100dvh - 190px) * 1.7778))); max-height:calc(100dvh - 24px); overflow:auto; margin:0; padding:0; }
 .mini .shell { border-radius:14px; border-color:#f5fff254; box-shadow:0 10px 35px #0006; }
 .miniHeader { display:flex; align-items:center; background:#1a1f18; }
 .restoreMini { display:grid; place-items:center; flex:none; width:30px; height:28px; margin-inline-end:6px; border:0; border-radius:6px; color:var(--ink); background:var(--lime); cursor:pointer; }
@@ -77,6 +77,13 @@
 .experience.compact .clockGroup { grid-template-columns:1fr; }
 .compact .toolbar { padding:3px 6px; }
 .compact .controls button { width:30px; height:30px; }
+.miniProduct { display:flex; flex:1 1 100%; gap:6px; align-items:center; min-width:0; background:#191c19; padding:4px; border-radius:5px; }
+.miniProduct .gallery { flex:0 0 34px; }
+.miniProduct .onScreenImage { aspect-ratio:1; }
+.miniProduct p { flex:1; min-width:0; margin:0; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:11px; font-weight:750; line-height:1.15; }
+.miniProduct .onScreenShop { flex:none; min-height:34px; padding:3px 6px; font-size:11px; white-space:nowrap; }
+.miniProduct .onScreenShop svg { display:none; }
+@media (pointer:coarse) { .miniProduct .onScreenShop { min-height:44px; } }
 .fullscreen { position:fixed; inset:0; z-index:100; max-width:none; height:100dvh; padding:0; overflow:auto; overscroll-behavior:contain; background:#101110; }
 .fullscreen .shell { width:100%; min-height:100%; border:0; border-radius:0; background:#101110; }
 .fullscreen .experience { width:100%; max-width:max(1000px,calc((100dvh - 64px) * 2.46)); margin:0 auto; }
