@@ -87,7 +87,7 @@ export function LiveInterlude({next}:{next?:LineupProduct}) {
 
 export function StageTicker({title,next}:{title:string;next?:string}) {
   const [paused,setPaused]=useState(false);
-  const text = next ? `OneDailyDrop  ·  On air: ${title}  ·  Up next: ${next}` : `OneDailyDrop  ·  On air: ${title}`;
+  const text = next ? `On air: ${title}  ·  Up next: ${next}` : `On air: ${title}`;
   return <button type="button" className={styles.stageTicker} aria-pressed={paused}
     aria-label={`${text}. ${paused?"Resume ticker":"Pause ticker"}`} onClick={()=>setPaused(value=>!value)}>
     <span className={styles.tickerBrand}>OneDailyDrop</span>
@@ -97,7 +97,7 @@ export function StageTicker({title,next}:{title:string;next?:string}) {
   </button>;
 }
 
-export function ProductLineup({products,onLiveClick}:{products:LineupProduct[];onLiveClick:()=>void}) {
+export function ProductLineup({products,activePurchaseId,onLiveClick}:{products:LineupProduct[];activePurchaseId?:number;onLiveClick:()=>void}) {
   const rail=useRef<HTMLUListElement>(null);
   const [paused,setPaused]=useState(false);
   const [auto,setAuto]=useState(true);
@@ -114,7 +114,8 @@ export function ProductLineup({products,onLiveClick}:{products:LineupProduct[];o
     const strip=rail.current;
     if(!strip)return;
     const first=strip.firstElementChild;
-    const step=(first?.getBoundingClientRect().width??260)+12;
+    const gap=Number.parseFloat(getComputedStyle(strip).columnGap)||0;
+    const step=(first?.getBoundingClientRect().width??200)+gap;
     const end=strip.scrollWidth-strip.clientWidth;
     if(end<=0)return;
     const position=direction>0&&strip.scrollLeft>=end-4?0:
@@ -145,7 +146,7 @@ export function ProductLineup({products,onLiveClick}:{products:LineupProduct[];o
             onError={event=>{if(!event.currentTarget.src.endsWith("/product-placeholder.svg"))event.currentTarget.src="/product-placeholder.svg";}}/>
           <div><span className={styles.lineupLabel}>{labels[product.status]}</span>
             <p title={product.title}>{product.title}</p>
-            {href?<a href={href} target="_blank" rel="noopener sponsored"
+            {href&&product.id!==activePurchaseId?<a href={href} target="_blank" rel="noopener sponsored"
               onClick={product.status==="live"?onLiveClick:undefined}
               onAuxClick={product.status==="live"?event=>{if(event.button===1)onLiveClick();}:undefined}>Buy now</a>:null}
           </div>
