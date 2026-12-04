@@ -98,6 +98,10 @@ function init(db) {
   if(!chatColumns.has("answer_text"))db.exec("ALTER TABLE odd_tv_chat ADD COLUMN answer_text TEXT");
   if(!chatColumns.has("voice_priority"))db.exec("ALTER TABLE odd_tv_chat ADD COLUMN voice_priority INTEGER NOT NULL DEFAULT 0");
   if(!columns.has("script_target_minutes"))db.exec("ALTER TABLE odd_tv_shows ADD COLUMN script_target_minutes INTEGER");
+  if(!db.pragma("table_info(odd_tv_broadcast_control)").some(column=>column.name==="started_at")){
+    db.exec("ALTER TABLE odd_tv_broadcast_control ADD COLUMN started_at TEXT");
+    db.exec("UPDATE odd_tv_broadcast_control SET started_at=requested_at WHERE desired_state='running' AND actual_state='running'");
+  }
 }
 function scriptTargetMinutes(value,adaptive=false) {
   if(!Number.isInteger(value)||value<(adaptive?MIN_SHOW_MINUTES:SCRIPT_MIN_MINUTES)||value>SCRIPT_MAX_MINUTES)
@@ -413,9 +417,22 @@ function setBroadcastDesired(db,state,now=Date.now()) {
   db.prepare(
     "INSERT INTO odd_tv_broadcast_control(id,desired_state,actual_state,requested_at,last_seen,detail) " +
     "VALUES(1,?,'offline',?,NULL,'') " +
-    "ON CONFLICT(id) DO UPDATE SET desired_state=excluded.desired_state,requested_at=excluded.requested_at"
+    "ON CONFLICT(id) DO UPDATE SET desired_state=excluded.desired_state," +
+    "requested_at=excluded.requested_at," +
+    "started_at=CASE WHEN desired_state=excluded.desired_state THEN started_at ELSE NULL END"
   ).run(state,new Date(now).toISOString());
   return getBroadcastControl(db,now);
+}
+function publicBroadcastInfo(db,market,now=Date.now()) {
+  const control=db.prepare("SELECT desired_state,actual_state,requested_at,last_seen,started_at FROM odd_tv_broadcast_control WHERE id=1").get();
+  const lastSeen=Date.parse(control?.last_seen||"");
+  if(control?.desired_state!=="running"||control.actual_state!=="running"||!Number.isFinite(lastSeen)||now-lastSeen>=30000)
+    return null;
+  const show=currentShow(db,market,now);
+  return {
+    started_at:control.started_at||control.requested_at,
+    title:show?currentProduct(db,show,now).product?.title??null:null,
+  };
 }
 function getBroadcastControl(db,now=Date.now()) {
   const row=db.prepare("SELECT * FROM odd_tv_broadcast_control WHERE id=1").get();
@@ -433,8 +450,9 @@ function getBroadcastControl(db,now=Date.now()) {
 function updateBroadcastHeartbeat(db,{state,detail=""},now=Date.now()) {
   if(!["starting","running","stopped","error"].includes(state))throw new Error("INVALID_BROADCAST_HEARTBEAT");
   db.prepare(
-    "UPDATE odd_tv_broadcast_control SET actual_state=?,last_seen=?,detail=? WHERE id=1"
-  ).run(state,new Date(now).toISOString(),String(detail||"").slice(0,240));
+    "UPDATE odd_tv_broadcast_control SET actual_state=?,last_seen=?,detail=?," +
+    "started_at=CASE WHEN ?='running' AND desired_state='running' THEN COALESCE(started_at,?) ELSE started_at END WHERE id=1"
+  ).run(state,new Date(now).toISOString(),String(detail||"").slice(0,240),state,new Date(now).toISOString());
   return getBroadcastControl(db,now);
 }
 function markSent(db,showId,questionIds,now=Date.now()) {
@@ -450,5 +468,5 @@ function markSent(db,showId,questionIds,now=Date.now()) {
     })();
   } catch { return false; }
 }
-module.exports={SHOW_MINUTES,ANSWER_SLOT_SECONDS,adaptiveQuestionMinutes,adaptiveQuestions,setVoicePriority,adaptiveSlot,SCRIPT_MAX_CHARS,scriptTargetMinutes,init,validateProducts,pickProducts,createShow,startShow,presentationTargetMs,holdPreparedShow,releasePreparedShow,prepareScriptedShow,currentShow,workerShow,publicChannelStatus,currentProduct,productById,publicShow,activeViewerCount,postQuestion,messages,nextQuestion,nextQuestions,productPresentationDue,markProductPresented,setBroadcastDesired,getBroadcastControl,updateBroadcastHeartbeat,markSent};
+module.exports={SHOW_MINUTES,ANSWER_SLOT_SECONDS,adaptiveQuestionMinutes,adaptiveQuestions,setVoicePriority,adaptiveSlot,SCRIPT_MAX_CHARS,scriptTargetMinutes,init,validateProducts,pickProducts,createShow,startShow,presentationTargetMs,holdPreparedShow,releasePreparedShow,prepareScriptedShow,currentShow,workerShow,publicChannelStatus,publicBroadcastInfo,currentProduct,productById,publicShow,activeViewerCount,postQuestion,messages,nextQuestion,nextQuestions,productPresentationDue,markProductPresented,setBroadcastDesired,getBroadcastControl,updateBroadcastHeartbeat,markSent};
 module.exports.rehearsalDraft=rehearsalDraft;

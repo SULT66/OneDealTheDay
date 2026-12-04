@@ -259,3 +259,29 @@ test("prepared video stays private until the operator releases it",()=>{
  assert.deepEqual(tv.publicChannelStatus(db,"us",tomorrow),{state:"scheduled",start_at:delivery});
  db.close();
 });
+
+test("the public broadcast clock keeps its start through product changes and reconnects",()=>{
+ const db=setup();
+ try {
+  tv.setBroadcastDesired(db,"running",time);
+  tv.updateBroadcastHeartbeat(db,{state:"starting"},time+1000);
+  assert.equal(tv.publicBroadcastInfo(db,"us",time+1000),null);
+  tv.updateBroadcastHeartbeat(db,{state:"running"},time+2000);
+  const started=new Date(time+2000).toISOString();
+  assert.deepEqual(tv.publicBroadcastInfo(db,"us",time+2000),{started_at:started,title:null});
+  const id=tv.createShow(db,{productIds:[1,2],now:time+3000});
+  tv.startShow(db,id,{now:time+3000});
+  assert.deepEqual(tv.publicBroadcastInfo(db,"us",time+4000),{started_at:started,title:"Product 1"});
+  const later=time+31*60000;
+  assert.equal(tv.publicBroadcastInfo(db,"us",later),null);
+  tv.updateBroadcastHeartbeat(db,{state:"running"},later);
+  assert.deepEqual(tv.publicBroadcastInfo(db,"us",later),{started_at:started,title:"Product 2"});
+  tv.setBroadcastDesired(db,"stopped",later+1000);
+  assert.equal(tv.publicBroadcastInfo(db,"us",later+1000),null);
+  tv.setBroadcastDesired(db,"running",later+2000);
+  tv.updateBroadcastHeartbeat(db,{state:"running"},later+3000);
+  assert.equal(tv.publicBroadcastInfo(db,"us",later+3000).started_at,new Date(later+3000).toISOString());
+ } finally {
+  db.close();
+ }
+});
