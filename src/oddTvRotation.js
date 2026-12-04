@@ -226,6 +226,35 @@ function scriptReady(entry) {
     &&entry.script_style_version===SCRIPT_STYLE_VERSION;
 }
 
+function publicLineup(db, market, timezone, show, now = Date.now()) {
+  if (!active(db, market)) return null;
+  const activeId = show?.product?.id ?? null;
+  const day = dayInMarket(now, timezone);
+  const upcoming = availableEntries(db, market, day, now).filter(entry => entry.product_id !== activeId);
+  const preparing = db.prepare(`SELECT a.product_id FROM odd_tv_rotation_airings a
+    JOIN odd_tv_shows s ON s.id=a.show_id WHERE a.market=? AND s.status='live' AND s.end_at>?
+    AND s.script_error IS NULL AND (s.qna_start_at IS NULL OR s.start_at>?) ORDER BY s.id DESC LIMIT 1`)
+    .get(market, new Date(now).toISOString(), new Date(now).toISOString())?.product_id;
+  const previous = db.prepare(`SELECT s.id,a.product_id FROM odd_tv_rotation_airings a
+    JOIN odd_tv_shows s ON s.id=a.show_id WHERE a.market=? AND s.id<>?
+    AND s.qna_start_at IS NOT NULL AND s.start_at<=? AND (s.status='ended' OR s.end_at<=?)
+    ORDER BY s.start_at DESC,s.id DESC LIMIT 1`)
+    .get(market, show?.show_id ?? 0, new Date(now).toISOString(), new Date(now).toISOString());
+  const advertised = preparing ?? upcoming.find(scriptReady)?.product_id;
+  const shop = db.prepare("SELECT id,title,image_url,affiliate_url FROM products WHERE id=? AND market=? AND status='published'");
+  const items = new Map();
+  function add(id, status) {
+    if (id == null || items.has(id)) return;
+    const product = shop.get(id, market);
+    if (product) items.set(id, {...product, status});
+  }
+  if (previous?.product_id !== activeId && previous?.product_id !== advertised) add(previous?.product_id, "previous");
+  add(activeId, "live");
+  add(advertised, "next");
+  for (const entry of upcoming) add(entry.product_id, "upcoming");
+  return {last_show_id: previous?.id ?? null, products: [...items.values()]};
+}
+
 function nextSpeech(db,showId,now=Date.now()) {
   const airing=db.prepare(`
     SELECT a.market,a.day FROM odd_tv_rotation_airings a JOIN odd_tv_shows s ON s.id=a.show_id
@@ -299,4 +328,4 @@ function createRunner({db,generateScript,timezoneFor,clock=Date.now}) {
   };
 }
 
-module.exports={init,status,control,active,toggle,createRunner,dayInMarket,position,nextSpeech,playback,reviseSpeech,saveTimedSpeech};
+module.exports={init,status,control,active,toggle,createRunner,dayInMarket,position,nextSpeech,playback,publicLineup,reviseSpeech,saveTimedSpeech};

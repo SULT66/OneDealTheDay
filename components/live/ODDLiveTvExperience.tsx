@@ -3,6 +3,7 @@
 import {useCallback,useEffect,useRef,useState,type ReactNode} from "react";
 import styles from "./ODDLiveChannel.module.css";
 import {ODDLiveVideo} from "./ODDLiveVideo";
+import {httpsLink,LiveInterlude,ProductGallery,ProductInset,ProductLineup,StageTicker,type LiveLineup,type ProductMedia} from "./ODDLiveProductMedia";
 import {analyticsSessionId,recordLiveTvEvent} from "@/lib/analyticsSession";
 
 type Product = {
@@ -16,6 +17,7 @@ type Show = {
   start_at:string;end_at:string;server_now?:string;seconds_remaining:number;viewer_count:number;
   product:Product|null;
   rotation?:{product_index:number;product_count:number}|null;
+  media?:ProductMedia|null;
 };
 type Props = {
   embedUrl:string;market:string;compact?:boolean;
@@ -30,21 +32,28 @@ export function ODDLiveTvExperience({
   const [standby,setStandby]=useState(false);
   const [reconnecting,setReconnecting]=useState(false);
   const [viewerCount,setViewerCount]=useState(0);
+  const [lineup,setLineup]=useState<LiveLineup|null>(null);
+  const refreshing=useRef(false);
   const seenShow=useRef(false);
   const endCallback=useRef(onShowEnd);
   useEffect(()=>{endCallback.current=onShowEnd;},[onShowEnd]);
 
   const refresh=useCallback(async()=>{
-    const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
-    if(!current?.ok){if(seenShow.current)setReconnecting(true);return;}
-    const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean;reconnecting?:boolean}|null;
-    if(!data)return;
-    if(data.show?.state==="live"||data.standby)seenShow.current=true;
-    if(data.show===null&&!data.standby&&seenShow.current)endCallback.current?.();
-    setShow(data.show||null);
-    setStandby(Boolean(data.standby));
-    setReconnecting(Boolean(data.reconnecting));
-    setViewerCount(Number(data.show?.viewer_count)||0);
+    if(refreshing.current)return;
+    refreshing.current=true;
+    try {
+      const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
+      if(!current?.ok){if(seenShow.current)setReconnecting(true);return;}
+      const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean;reconnecting?:boolean;lineup?:LiveLineup|null}|null;
+      if(!data)return;
+      if(data.show?.state==="live"||data.standby)seenShow.current=true;
+      if(data.show===null&&!data.standby&&seenShow.current)endCallback.current?.();
+      setShow(data.show||null);
+      setStandby(Boolean(data.standby));
+      setReconnecting(Boolean(data.reconnecting));
+      setViewerCount(Number(data.show?.viewer_count)||0);
+      setLineup(data.lineup??null);
+    } finally { refreshing.current=false; }
   },[market]);
 
   useEffect(()=>{
@@ -85,6 +94,12 @@ export function ODDLiveTvExperience({
 
   const product=show?.product;
   const offer=product?formatOffer(product):null;
+  const onAir=show?.state==="live";
+  const next=lineup?.products.find(item=>item.status==="next");
+  const photos=[...new Set([product?.image_url,...(show?.media?.images??[])].map(httpsLink).filter((url):url is string=>Boolean(url)))];
+  const affiliate=httpsLink(product?.affiliate_url);
+  const insetVideo=httpsLink(show?.media?.video_url);
+  const trackShop=()=>{if(show)recordLiveTvEvent(market,"click",show.show_id);};
 
   const displayControls=compact?null:<>
     {!fullscreen?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Medium player":"Wide player"} aria-pressed={expanded} title={expanded?"Medium player":"Wide player"}><LiveIcon name="size"/></button>:null}
@@ -95,6 +110,10 @@ export function ODDLiveTvExperience({
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={styles.stage}>
         <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
+        {!compact&&standby&&!onAir?<LiveInterlude next={next}/>:null}
+        {!compact&&onAir&&product&&insetVideo&&show.media?<ProductInset key={`${show.show_id}:${product.id}:${insetVideo}:${show.media.video_start_seconds}`}
+          url={insetVideo} title={product.title} start={show.start_at} serverNow={show.server_now} cue={show.media.video_start_seconds}/>:null}
+        {!compact&&onAir&&product?<StageTicker title={product.title} next={next?.title}/>:null}
         <div className={styles.onAir}>
           <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
             <span className={styles.statusDot} aria-hidden="true"/>{reconnecting?"Reconnecting…":show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
@@ -105,16 +124,17 @@ export function ODDLiveTvExperience({
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
           {show?.state==="live"&&product&&(!compact||product.image_url)?(
             <section className={styles.onScreenProduct} aria-label="Featured product">
-              {product.image_url?<img src={product.image_url} alt={product.title} className={styles.onScreenImage}/>:null}
+              <ProductGallery key={`${product.id}:${photos.join("|")}`} photos={photos} title={product.title} compact={compact}/>
               {!compact?<div className={styles.onScreenDetails}>
                 <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
                 <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
               </div>:null}
-              {!compact&&product.affiliate_url?<a href={product.affiliate_url} onClick={()=>{if(show)recordLiveTvEvent(market,"click",show.show_id);}} onAuxClick={event=>{if(show&&event.button===1)recordLiveTvEvent(market,"click",show.show_id);}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Shop this find <LiveIcon name="arrow"/></a>:null}
+              {!compact&&affiliate?<a href={affiliate} onClick={trackShop} onAuxClick={event=>{if(event.button===1)trackShop();}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Buy now <LiveIcon name="arrow"/></a>:null}
             </section>
           ):null}
         </div>
       </div>
+      {!compact&&lineup?<ProductLineup products={lineup.products} onLiveClick={trackShop}/>:null}
     </div>
   );
 }
