@@ -35,7 +35,7 @@
 .onScreenProduct { width:100%; min-width:0; display:grid; gap:clamp(4px,.65cqw,10px); padding:clamp(4px,.75cqw,12px); border-radius:6px; border-inline-end:3px solid var(--lime); background:#191c19; color:white; box-shadow:0 6px 16px #0005; }
 .gallery { position:relative; width:100%; }
 .onScreenImage { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; border-radius:4px; background:#fff; }
-.photoControls { position:absolute; inset:auto 5px 5px auto; display:flex; gap:4px; align-items:center; padding:2px; border-radius:5px; background:#141914eb; color:white; font:700 12px/1 system-ui,sans-serif; pointer-events:auto; }
+.photoControls { display:flex; justify-content:space-between; align-items:center; margin-top:4px; color:white; font:700 11px/1 system-ui,sans-serif; }
 .photoControls button { width:27px; height:27px; border:1px solid #ffffff48; padding:0; border-radius:4px; background:#222d20; color:white; cursor:pointer; font-size:19px; }
 .onScreenDetails { min-width:0; }
 .onScreenStore { display:block; margin:0 0 3px; color:#d9e1d6; font-size:clamp(8px,1.08cqw,11px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -137,7 +137,7 @@
   .price { font-size:24px; }
   .priceLabel,.referencePrice,.onScreenStore { font-size:11px; }
   .onScreenProduct {
-    grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);
+    grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);
     align-items:start;
     padding:8px;
     gap:8px 10px;
@@ -158,4 +158,8 @@
   .expanded:not(.fullscreen,.mini) .shell { border-radius:0; }
   .mini,.fullscreen { padding:0; }
   .fullscreen .toolbar { padding-inline:max(8px,env(safe-area-inset-left)) max(8px,env(safe-area-inset-right)); }
+}
+@media (pointer:coarse) {
+  .experience .controls button,.photoControls button { min-width:44px; min-height:44px; }
+  .onScreenShop,.lineupControls button,.lineupCard a { min-height:44px; }
 }
