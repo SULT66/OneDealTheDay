@@ -54,6 +54,12 @@ function init(db) {
       presented_at TEXT NOT NULL,
       PRIMARY KEY(show_id,product_id)
     );
+    CREATE TABLE IF NOT EXISTS odd_tv_product_media(
+      product_id INTEGER PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+      images TEXT NOT NULL DEFAULT '[]',
+      video_url TEXT,
+      video_start_seconds INTEGER NOT NULL DEFAULT 30
+    );
     CREATE TABLE IF NOT EXISTS odd_tv_viewers(
       show_id INTEGER NOT NULL REFERENCES odd_tv_shows(id),
       session_hash TEXT NOT NULL,

@@ -2525,6 +2525,22 @@ app.get("/api/admin/odd-tv/products", admin, (req,res) => {
   const products = searchOddTvProducts(db, {market:selectedMarket, query:req.query.q, sourceFilter:sourceSql()});
   res.set("Cache-Control","no-store").json(products);
 });
+const oddTvMedia = require("./oddTvMedia");
+app.route("/api/admin/odd-tv/products/:id/media").get(admin, (req, res) => {
+  if (!oddTvEnabled) return res.status(503).json({error: "ODD TV disabled."});
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || !db.prepare("SELECT 1 FROM products WHERE id=? AND status='published'").get(id))
+    return res.status(404).json({error: "Published product not found."});
+  return res.set("Cache-Control", "no-store").json(oddTvMedia.get(db, id));
+}).put(admin, (req, res) => {
+  if (!oddTvEnabled) return res.status(503).json({error: "ODD TV disabled."});
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || !db.prepare("SELECT 1 FROM products WHERE id=? AND status='published'").get(id))
+    return res.status(404).json({error: "Published product not found."});
+  const media = oddTvMedia.save(db, id, req.body || {});
+  if (!media) return res.status(400).json({error: "Use up to six HTTPS image links, an optional HTTPS video link, and a valid start time."});
+  return res.json(media);
+});
 app.get("/api/products", (req, res) => {
   const selectedMarket = normalizeMarket(req.query.market) || requestMarket(req).code;
   const params = [selectedMarket];
@@ -4159,9 +4175,12 @@ app.get("/api/odd-tv/live",(req,res)=>{
   const marketCode=normalizeMarket(req.query?.market)||"us";
   const now=Date.now();
   const show=oddTv.publicShow(db,marketCode,now);
+  const broadcast=oddTvRotation.playback(db,marketCode,now);
   return res.json({
-    show:show?{...show,rotation:oddTvRotation.position(db,show.show_id)}:null,
-    ...oddTvRotation.playback(db,marketCode,now),
+    show:show?{...show,rotation:oddTvRotation.position(db,show.show_id),
+      media:show.product?oddTvMedia.get(db,show.product.id):null}:null,
+    lineup:broadcast.standby?oddTvRotation.publicLineup(db,marketCode,rotationTimezone(marketCode),show,now):null,
+    ...broadcast,
   });
 });
 app.post("/api/odd-tv/analytics",(req,res)=>{

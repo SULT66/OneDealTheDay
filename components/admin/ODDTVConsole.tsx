@@ -2,6 +2,7 @@
 
 import {useEffect,useState} from "react";
 import {MIN_SHOW_MINUTES,MAX_SHOW_MINUTES} from "@/src/oddTvAdaptiveSchedule";
+import {ODDTVProductMedia} from "./ODDTVProductMedia";
 
 type BroadcastStatus={
   desired_state:"running"|"stopped";
@@ -417,6 +418,7 @@ export function ODDTVConsole({adminKey}:{adminKey:string}) {
           <p className="min-w-0 flex-1 text-sm font-semibold">{product.title}</p>
           <button type="button" disabled={busy||generating} onClick={()=>removeProduct(product.id)} className="text-xs underline">Remove</button>
         </div>)}
+        {adminKey&&selectedProducts[0]?<ODDTVProductMedia key={selectedProducts[0].id} productId={selectedProducts[0].id} adminKey={adminKey}/>:null}
         {!selectedProducts.length?<p className="mt-3 text-sm text-fg-muted">Search above and add a product here.</p>:null}
       </div>
       <div className="mt-4 space-y-3 rounded-xl border border-border p-4">

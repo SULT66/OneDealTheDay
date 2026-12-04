@@ -10,6 +10,7 @@ process.env.EBAY_CAMPAIGN_ID="1234567890";
 process.env.PUBLIC_PRODUCT_SOURCES="ebay";
 const tv=require("../src/oddTvChannel");
 const rotation=require("../src/oddTvRotation");
+const media=require("../src/oddTvMedia");
 const start=Date.parse("2026-12-02T20:00:00Z");
 const timezone="America/New_York";
 
@@ -51,6 +52,45 @@ function setup(t) {
   }
   return {db,runner,at,calls:()=>calls};
 }
+
+test("public lineup distinguishes the previous, live and next scheduled products",async t=>{
+  const {db,runner,at}=setup(t);
+  at(start);
+  assert.equal(rotation.publicLineup(db,"us",timezone,null,start),null);
+  rotation.toggle(db,{enabled:true,market:"us",now:start});
+  for(let i=0;i<10;i++)await runner();
+  const first=db.prepare("SELECT * FROM odd_tv_shows").get();
+  const firstId=JSON.parse(first.product_ids)[0];
+  const preparing=rotation.publicLineup(db,"us",timezone,null,start);
+  assert.equal(preparing.products[0].id,firstId);
+  assert.equal(preparing.products[0].status,"next");
+  const timing=tv.prepareScriptedShow(db,first,600000,start);
+  const onAir=Date.parse(timing.start_at);
+  const firstLive=tv.publicShow(db,"us",onAir);
+  const firstLineup=rotation.publicLineup(db,"us",timezone,firstLive,onAir);
+  const secondId=firstLineup.products.find(item=>item.status==="next").id;
+  assert.deepEqual(firstLineup.products.slice(0,2).map(item=>[item.id,item.status]),[[firstId,"live"],[secondId,"next"]]);
+  const ended=Date.parse(timing.end_at);
+  at(ended);
+  await runner();
+  const between=rotation.publicLineup(db,"us",timezone,null,ended);
+  assert.equal(between.last_show_id,first.id);
+  assert.deepEqual(between.products.slice(0,2).map(item=>[item.id,item.status]),[[firstId,"previous"],[secondId,"next"]]);
+  assert.equal(new Set(between.products.map(item=>item.id)).size,between.products.length);
+});
+
+test("live media belongs to one product and rejects unusable links and cue times",t=>{
+  const {db}=setup(t);
+  const input={images:["https://example.com/a.jpg","https://example.com/a.jpg","https://example.com/b.jpg"],
+    video_url:"https://example.com/demo.mp4",video_start_seconds:45};
+  assert.equal(media.save(db,1,{...input,images:["javascript:alert(1)"]}),null);
+  assert.equal(media.save(db,1,{...input,video_start_seconds:-1}),null);
+  media.save(db,1,input);
+  assert.deepEqual(media.get(db,1),{...input,images:[input.images[0],input.images[2]]});
+  assert.deepEqual(media.get(db,2),{images:[],video_url:null,video_start_seconds:30});
+  media.save(db,1,{images:[],video_url:null,video_start_seconds:45});
+  assert.equal(media.get(db,1).video_url,null);
+});
 
 test("rotation is opt-in, prepares ten unique eligible products, and repeats saved scripts",async t=>{
   const {db,runner,at,calls}=setup(t);
