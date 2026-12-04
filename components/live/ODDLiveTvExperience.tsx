@@ -21,16 +21,17 @@ type Show = {
 };
 type Props = {
   embedUrl:string;market:string;compact?:boolean;
-  onFullscreen?:()=>void;onSizeToggle?:()=>void;onCompactToggle?:()=>void;expanded?:boolean;fullscreen?:boolean;onShowEnd?:()=>void;
+  onFullscreen?:()=>void;onCompactToggle?:()=>void;fullscreen?:boolean;onShowEnd?:()=>void;
 };
 
 export function ODDLiveTvExperience({
-  embedUrl,market,compact=false,onFullscreen,onSizeToggle,
-  onCompactToggle,expanded=false,fullscreen=false,onShowEnd,
+  embedUrl,market,compact=false,onFullscreen,
+  onCompactToggle,fullscreen=false,onShowEnd,
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
   const [standby,setStandby]=useState(false);
   const [reconnecting,setReconnecting]=useState(false);
+  const [videoUnavailable,setVideoUnavailable]=useState(false);
   const [viewerCount,setViewerCount]=useState(0);
   const [lineup,setLineup]=useState<LiveLineup|null>(null);
   const refreshing=useRef(false);
@@ -102,7 +103,6 @@ export function ODDLiveTvExperience({
   const trackShop=()=>{if(show)recordLiveTvEvent(market,"click",show.show_id);};
 
   const displayControls=compact?null:<>
-    {!fullscreen?<button type="button" onClick={onSizeToggle} aria-label={expanded?"Medium player":"Wide player"} aria-pressed={expanded} title={expanded?"Medium player":"Wide player"}><LiveIcon name="size"/></button>:null}
     <button type="button" onClick={onFullscreen} aria-label={fullscreen?"Exit full screen":"Full screen"} title={fullscreen?"Exit full screen":"Full screen"}><LiveIcon name="fullscreen"/></button>
     <button type="button" onClick={onCompactToggle} aria-label="Mini player" title="Mini player"><LiveIcon name="minimize"/></button>
   </>;
@@ -111,14 +111,18 @@ export function ODDLiveTvExperience({
       <div className={styles.broadcastLayout}>
         <div className={styles.videoColumn}>
           <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting}
+            onUnavailable={setVideoUnavailable}
             stageContent={!compact&&standby&&!onAir?<LiveInterlude next={next}/>:null}>{displayControls}</ODDLiveVideo>
         </div>
         <aside className={styles.onAir} aria-label="Live product information">
           <div className={styles.liveStatus}>
-            <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
-              <span className={styles.statusDot} aria-hidden="true"/>{reconnecting?"Reconnecting…":show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
+            <span role="status" className={onAir&&!reconnecting&&!videoUnavailable?styles.liveBadge:styles.offlineBadge}>
+              <span className={styles.statusDot} aria-hidden="true"/>{reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":standby?"Next product soon":"Standby"}
             </span>
-            {show?.state==="live"&&show.rotation?<span className={styles.productPosition}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>:null}
+            {onAir&&show.rotation?<span className={styles.productPosition}>
+              <span className={styles.positionFull}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>
+              <span className={styles.positionShort} aria-hidden="true">{show.rotation.product_index}/{show.rotation.product_count}</span>
+            </span>:null}
             {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
           </div>
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
@@ -133,12 +137,12 @@ export function ODDLiveTvExperience({
               {affiliate?<a href={affiliate} onClick={trackShop} onAuxClick={event=>{if(event.button===1)trackShop();}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Buy now <LiveIcon name="arrow"/></a>:null}
             </section>
           ):null}
-          {!compact&&onAir&&product&&insetVideo&&show.media?<ProductInset key={`${show.show_id}:${product.id}:${insetVideo}:${show.media.video_start_seconds}`}
-            url={insetVideo} title={product.title} start={show.start_at} serverNow={show.server_now} cue={show.media.video_start_seconds}/>:null}
         </aside>
       </div>
       {!compact&&onAir&&product?<StageTicker title={product.title} next={next?.title}/>:null}
-      {!compact&&lineup?<ProductLineup products={lineup.products} onLiveClick={trackShop}/>:null}
+      {!compact&&onAir&&product&&insetVideo&&show.media?<ProductInset key={`${show.show_id}:${product.id}:${insetVideo}:${show.media.video_start_seconds}`}
+        url={insetVideo} title={product.title} start={show.start_at} serverNow={show.server_now} cue={show.media.video_start_seconds}/>:null}
+      {!compact&&lineup?<ProductLineup products={lineup.products} activePurchaseId={onAir&&affiliate?product?.id:undefined} onLiveClick={trackShop}/>:null}
     </div>
   );
 }
@@ -215,7 +219,6 @@ function LiveIcon({name}:{name:string}) {
   const paths:Record<string,ReactNode>={
     viewers:<><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
     fullscreen:<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>,
-    size:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14m10-14v14"/></>,
     minimize:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M13 12h6v5h-6z"/></>,
     arrow:<path d="M4 12h16m-6-6 6 6-6 6"/>,
   };

@@ -4,7 +4,6 @@ import {useCallback,useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent
 import {ODDLiveTvExperience} from "./ODDLiveTvExperience";
 import styles from "./ODDLiveChannel.module.css";
 
-type PlayerSize="medium"|"wide";
 type Position={x:number;y:number};
 const miniGutter=12;
 const stageRatio=16/9;
@@ -22,7 +21,6 @@ function fittedWidth(viewportHeight:number,videoTop:number,frameWidth:number) {
 export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,closeMini}:{
   embedUrl:string;market:string;isMini:boolean;onMiniChange:(mini:boolean)=>void;onShowEnd:()=>void;closeMini?:()=>void;
 }) {
-  const [size,setSize]=useState<PlayerSize>("medium");
   const [nativeFullscreen,setNativeFullscreen]=useState(false);
   const [pageFullscreen,setPageFullscreen]=useState(false);
   const [position,setPosition]=useState<Position|null>(null);
@@ -62,7 +60,25 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
 
   const fullscreen=nativeFullscreen||pageFullscreen;
   const mini=isMini&&!fullscreen;
-  const fitToViewport=!mini&&!fullscreen&&size==="medium";
+  const fitToViewport=!mini&&!fullscreen;
+
+  useEffect(()=>{
+    if(!nativeFullscreen||!window.matchMedia("(pointer:coarse)").matches)return;
+    const orientation=window.screen.orientation as (ScreenOrientation & {
+      lock?: (value:"landscape")=>Promise<void>;
+    })|undefined;
+    if(!orientation?.lock)return;
+    let active=true;
+    let locked=false;
+    void orientation.lock("landscape").then(()=>{
+      if(active)locked=true;
+      else orientation.unlock();
+    }).catch(()=>{});
+    return()=>{
+      active=false;
+      if(locked)orientation.unlock();
+    };
+  },[nativeFullscreen]);
 
   useLayoutEffect(()=>{
     if(!fitToViewport)return;
@@ -166,7 +182,7 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
     <section
       ref={stageRef}
       aria-label="ODD Live TV"
-      className={[styles.channel,mini?styles.mini:"",fullscreen?styles.fullscreen:"",size==="wide"?styles.expanded:""].join(" ")}
+      className={[styles.channel,mini?styles.mini:"",fullscreen?styles.fullscreen:""].join(" ")}
       style={mini&&position?{left:position.x,top:position.y,right:"auto",bottom:"auto"}:
         fitToViewport&&fitWidth?{maxWidth:Math.min(1320,fitWidth)}:undefined}
     >
@@ -199,9 +215,7 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
           embedUrl={playerUrl}
           compact={mini}
           onFullscreen={()=>void toggleFullscreen()}
-          onSizeToggle={()=>setSize(current=>current==="wide"?"medium":"wide")}
           onCompactToggle={toggleMini}
-          expanded={size==="wide"}
           fullscreen={fullscreen}
           onShowEnd={onShowEnd}
         />
