@@ -8,28 +8,48 @@ type PlayerSize="medium"|"wide";
 type Position={x:number;y:number};
 const miniGutter=12;
 const stageRatio=16/9;
+const videoColumnShare=.72;
+const twoColumnMinWidth=740;
 
 function fittedWidth(viewportHeight:number,videoTop:number,frameWidth:number) {
   // Leave a small bottom margin and keep the controls usable in shallow windows.
   const availableHeight=Math.max(180,viewportHeight-videoTop-16);
-  return Math.floor(availableHeight*stageRatio+frameWidth);
+  const videoWidth=availableHeight*stageRatio;
+  const twoColumnWidth=videoWidth/videoColumnShare;
+  return Math.floor((twoColumnWidth>=twoColumnMinWidth?twoColumnWidth:videoWidth)+frameWidth);
 }
 
 export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,closeMini}:{
   embedUrl:string;market:string;isMini:boolean;onMiniChange:(mini:boolean)=>void;onShowEnd:()=>void;closeMini?:()=>void;
 }) {
   const [size,setSize]=useState<PlayerSize>("medium");
-  const [fullscreen,setFullscreen]=useState(false);
+  const [nativeFullscreen,setNativeFullscreen]=useState(false);
+  const [pageFullscreen,setPageFullscreen]=useState(false);
   const [position,setPosition]=useState<Position|null>(null);
   const [fitWidth,setFitWidth]=useState<number>();
   const stageRef=useRef<HTMLElement|null>(null);
   const drag=useRef<{id:number;offsetX:number;offsetY:number}|null>(null);
 
   useEffect(()=>{
-    const changed=()=>setFullscreen(document.fullscreenElement===stageRef.current);
+    const changed=()=>setNativeFullscreen(document.fullscreenElement===stageRef.current);
     document.addEventListener("fullscreenchange",changed);
     return()=>document.removeEventListener("fullscreenchange",changed);
   },[]);
+
+  useEffect(()=>{
+    if(!pageFullscreen)return;
+    const root=document.documentElement;
+    const originalOverflow=root.style.overflow;
+    root.style.overflow="hidden";
+    const closeOnEscape=(event:globalThis.KeyboardEvent)=>{
+      if(event.key==="Escape")setPageFullscreen(false);
+    };
+    document.addEventListener("keydown",closeOnEscape);
+    return()=>{
+      root.style.overflow=originalOverflow;
+      document.removeEventListener("keydown",closeOnEscape);
+    };
+  },[pageFullscreen]);
 
   const clampPosition=useCallback(({x,y}:Position):Position=>{
     const bounds=stageRef.current?.getBoundingClientRect();
@@ -40,17 +60,19 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
     };
   },[]);
 
+  const fullscreen=nativeFullscreen||pageFullscreen;
   const mini=isMini&&!fullscreen;
   const fitToViewport=!mini&&!fullscreen&&size==="medium";
 
   useLayoutEffect(()=>{
     if(!fitToViewport)return;
     const channel=stageRef.current;
-    const videoStage=channel?.querySelector(`.${styles.stage}`);
-    if(!channel||!videoStage)return;
+    const layout=channel?.querySelector(`.${styles.broadcastLayout}`);
+    if(!channel||!layout)return;
     const viewport=window.visualViewport;
     const measure=()=>{
-      const stageBounds=videoStage.getBoundingClientRect();
+      if(window.innerWidth<820){setFitWidth(undefined);return;}
+      const stageBounds=layout.getBoundingClientRect();
       const pageHeight=document.documentElement.clientHeight;
       const viewportHeight=Math.min(pageHeight,viewport?.height??pageHeight);
       const videoTop=stageBounds.top+window.scrollY;
@@ -60,7 +82,7 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
     measure();
     const observer=new ResizeObserver(measure);
     observer.observe(document.body);
-    observer.observe(videoStage);
+    observer.observe(layout);
     window.addEventListener("resize",measure);
     viewport?.addEventListener("resize",measure);
     return()=>{
@@ -90,14 +112,27 @@ export function ODDLiveChannel({embedUrl,market,isMini,onMiniChange,onShowEnd,cl
   }catch{return null;}
 
   async function toggleFullscreen(){
+    if(pageFullscreen){setPageFullscreen(false);return;}
+    const channel=stageRef.current;
+    if(!channel)return;
+    if(document.fullscreenElement===channel){
+      await document.exitFullscreen().catch(()=>{});
+      return;
+    }
     try{
-      if(document.fullscreenElement===stageRef.current)await document.exitFullscreen();
-      else await stageRef.current?.requestFullscreen();
-    }catch{}
+      if(document.fullscreenEnabled&&channel.requestFullscreen){
+        await channel.requestFullscreen();
+        if(document.fullscreenElement===channel)return;
+      }
+    }catch{
+      // Some mobile browsers only allow native fullscreen on the video.
+    }
+    setPageFullscreen(true);
   }
 
   function toggleMini(){
     if(!isMini){
+      setPageFullscreen(false);
       if(document.fullscreenElement===stageRef.current)void document.exitFullscreen().catch(()=>{});
       setPosition(null);
     }

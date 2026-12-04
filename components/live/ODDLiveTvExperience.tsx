@@ -108,32 +108,36 @@ export function ODDLiveTvExperience({
   </>;
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
-      <div className={styles.stage}>
-        <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting} fallbackControls={displayControls}>{displayControls}</ODDLiveVideo>
-        {!compact&&standby&&!onAir?<LiveInterlude next={next}/>:null}
-        {!compact&&onAir&&product&&insetVideo&&show.media?<ProductInset key={`${show.show_id}:${product.id}:${insetVideo}:${show.media.video_start_seconds}`}
-          url={insetVideo} title={product.title} start={show.start_at} serverNow={show.server_now} cue={show.media.video_start_seconds}/>:null}
-        {!compact&&onAir&&product?<StageTicker title={product.title} next={next?.title}/>:null}
-        <div className={styles.onAir}>
-          <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
-            <span className={styles.statusDot} aria-hidden="true"/>{reconnecting?"Reconnecting…":show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
-          </span>
-          {show?.state==="live"&&show.rotation?<span className={styles.productPosition}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>:null}
+      <div className={styles.broadcastLayout}>
+        <div className={styles.videoColumn}>
+          <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting}
+            stageContent={!compact&&standby&&!onAir?<LiveInterlude next={next}/>:null}>{displayControls}</ODDLiveVideo>
+        </div>
+        <aside className={styles.onAir} aria-label="Live product information">
+          <div className={styles.liveStatus}>
+            <span role="status" className={show?.state==="live"?styles.liveBadge:styles.offlineBadge}>
+              <span className={styles.statusDot} aria-hidden="true"/>{reconnecting?"Reconnecting…":show?.state==="live"?"LIVE":standby?"Next product soon":"Standby"}
+            </span>
+            {show?.state==="live"&&show.rotation?<span className={styles.productPosition}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>:null}
+            {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
+          </div>
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
-          {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
-          {show?.state==="live"&&product&&(!compact||product.image_url)?(
+          {!compact&&show?.state==="live"&&product?(
             <section className={styles.onScreenProduct} aria-label="Featured product">
-              <ProductGallery key={`${product.id}:${photos.join("|")}`} photos={photos} title={product.title} compact={compact}/>
-              {!compact?<div className={styles.onScreenDetails}>
+              <ProductGallery key={`${product.id}:${photos.join("|")}`} photos={photos} title={product.title}/>
+              <div className={styles.onScreenDetails}>
                 <p className={styles.onScreenStore}>{product.retailer_name||product.brand||"Featured find"}</p>
                 <p className={styles.onScreenTitle} title={product.title}>{product.title}</p>
-              </div>:null}
-              {!compact&&affiliate?<a href={affiliate} onClick={trackShop} onAuxClick={event=>{if(event.button===1)trackShop();}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Buy now <LiveIcon name="arrow"/></a>:null}
+              </div>
+              {affiliate?<a href={affiliate} onClick={trackShop} onAuxClick={event=>{if(event.button===1)trackShop();}} target="_blank" rel="noopener sponsored" className={styles.onScreenShop}>Buy now <LiveIcon name="arrow"/></a>:null}
             </section>
           ):null}
-        </div>
+          {!compact&&onAir&&product&&insetVideo&&show.media?<ProductInset key={`${show.show_id}:${product.id}:${insetVideo}:${show.media.video_start_seconds}`}
+            url={insetVideo} title={product.title} start={show.start_at} serverNow={show.server_now} cue={show.media.video_start_seconds}/>:null}
+        </aside>
       </div>
+      {!compact&&onAir&&product?<StageTicker title={product.title} next={next?.title}/>:null}
       {!compact&&lineup?<ProductLineup products={lineup.products} onLiveClick={trackShop}/>:null}
     </div>
   );
