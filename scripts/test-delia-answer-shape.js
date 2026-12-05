@@ -267,4 +267,11 @@ assert.strictEqual(say(sonyPair), "I found it at 2 shops. Prices in USD.");
 assert.strictEqual(say([offer("One lamp", "IKEA", 20)]), "I found one option at IKEA. Price in USD.");
 assert.ok(!/shops selling it/.test(say(headphones)), "the old sentence is still being used");
 
+const verifiedShortlist = arrangeRecommendations([
+  { title: "Unconfirmed drill", price_value: 19, offer_verified: false },
+  { title: "Verified drill", price_value: 49, offer_verified: true },
+], { landedPrice: (offer) => offer.price_value });
+assert.equal(verifiedShortlist[0].title, "Verified drill");
+assert.equal(verifiedShortlist[1].position_role, "alternative");
+
 console.log("Delia answer shape passed.");

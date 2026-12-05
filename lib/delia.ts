@@ -14,6 +14,8 @@ import { appCopy } from "../src/i18n-app";
 export type DeliaRecommendation = {
   bundle_component?: string;
   shipping_cost?: number | null;
+  price_confirmed?: boolean;
+  offer_verified?: boolean;
   title: string;
   pack_count?: number | null;
   unit_price_value?: number | null;
@@ -70,6 +72,7 @@ export type DeliaRecommendation = {
   other_offers?: {
     retailer: string;
     quantity_note?: string;
+    offer_verified?: boolean;
     price?: string;
     price_value?: number | null;
     currency?: string;
@@ -102,9 +105,10 @@ export type DeliaResult = {
     known_shipping?: number;
     known_total?: number;
     shipping_complete?: boolean;
+    offers_confirmed?: boolean;
     missing: string[];
   };
-  linkedProduct?: {title: string; url: string; price_value: number | null; currency: string | null};
+  linkedProduct?: {title: string; url: string; price_value: number | null; currency: string | null; availability?: string};
   /** Catalogue facts survived, but the external comparison did not finish. */
   partial?: boolean;
   transcript: string;
@@ -215,13 +219,13 @@ export function shortlistFromTurns(turns: DeliaResult[]): DeliaShortlistItem[] {
     return shown.slice(0, 8).map((item) => ({
       title: item.title,
       retailer: item.retailer,
-      price_value: item.price_value ?? null,
+      price_value: item.offer_verified === false ? null : item.price_value ?? null,
       currency: item.currency,
       condition: item.condition,
       position_role: item.position_role,
       other_offers: (item.other_offers || []).map((offer) => ({
         retailer: offer.retailer,
-        price_value: offer.price_value ?? null,
+        price_value: offer.offer_verified === false ? null : offer.price_value ?? null,
       })),
     }));
   }

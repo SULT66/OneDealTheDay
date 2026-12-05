@@ -345,6 +345,26 @@ const interfaceCopy = {
     "fr": "Meilleur prix neuf",
     "de": "Niedrigster Neupreis"
   },
+  "Check price and stock": {
+    es: "Consulta precio y disponibilidad",
+    fr: "Vérifier le prix et la disponibilité",
+    de: "Preis und Verfügbarkeit prüfen"
+  },
+  "Estimated total": {
+    es: "Total estimado",
+    fr: "Total estimé",
+    de: "Geschätzter Gesamtpreis"
+  },
+  "Price not confirmed": {
+    es: "Precio sin confirmar",
+    fr: "Prix non confirmé",
+    de: "Preis nicht bestätigt"
+  },
+  "Availability not confirmed": {
+    es: "Disponibilidad sin confirmar",
+    fr: "Disponibilité non confirmée",
+    de: "Verfügbarkeit nicht bestätigt"
+  },
   "Lowest price": {
     "es": "Precio más bajo",
     "fr": "Prix le plus bas",

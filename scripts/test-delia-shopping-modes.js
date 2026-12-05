@@ -42,6 +42,9 @@ for(const [text,n] of [['Build a desk setup for $200 total',200],['Собери 
 assert(wantsBundle('Обустрой рабочий стол за $200'));
 assert(wantsBundle('Build a camping kit under $150'));
 assert(!wantsBundle('Find a desk under $200'));
+assert(wantsBundle('I need a tent, sleeping bag and camp stove for $300 total'));
+assert(wantsBundle('Нужны монитор, клавиатура и мышь, всё вместе до $250'));
+assert(!wantsBundle('Compare a tent and a hammock under $200 total'));
 assert(!wantsBundle('Find a laptop under $500',{bundle_request:'Build a desk setup'}),'A new product request must leave the pending set');
 for(const u of ['https://127.0.0.1/p/1','https://[::1]/p/1','https://localhost/p/1','https://shop.local/p/1','http://www.ebay.com/itm/123','https://user:secret@www.ebay.com/itm/123','https://www.ebay.com/itm/123?token=secret','https://www.ebay.com/cart','https://www.ebay.com:8080/itm/123'])assert.equal(publicProductUrl(u,()=>true).url,null,u);
 assert.equal(publicProductUrl('https://www.ebay.com/itm/123',()=>false).url,null);
@@ -51,7 +54,7 @@ assert(!sameProductUrl('https://www.ebay.com/itm/123?var=1','https://www.ebay.co
 assert.equal(previewProductId({message:'Is it a good price?',product_id:8}),8);
 assert.equal(previewProductId({message:'Build a desk setup for $200 total',product_id:8}),null);
 assert.equal(previewProductId({message:'https://www.ebay.com/itm/123',product_id:8}),null);
-const offer=(url,price,extra={})=>({title:url,url:'https://shop.example/'+url,price_value:price,currency:'USD',source_type:'catalog',shipping_cost:0,...extra});
+const offer=(url,price,extra={})=>({title:url,retailer:'Shop',url:'https://shop.example/'+url,price_value:price,currency:'USD',source_type:'catalog',shipping_cost:0,...extra});
 const groups=[{label:'Desk',offers:[offer('desk',180),offer('desk-budget',120)]},{label:'Lamp',offers:[offer('lamp',30)]},{label:'Organizer',offers:[offer('organizer',20)]}];
 const combined=assembleBundle(groups,200,'USD');
 assert.equal(combined.complete,true);
@@ -86,6 +89,23 @@ const options={language:'en',market:{code:'us',currency:'USD'},model:'fixture',b
  assert.equal(modelCalls,1);assert.equal(searches,3);assert.equal(bundle.bundle.complete,true);assert.equal(bundle.bundle.known_total,150);
  assert.equal(bundle.bundle.budget,200);assert.equal(bundle.recommendations.length,3);
  assert(wantsBundle('Make the total $150',bundle.shopping_mission),'A changed total must keep the set task');
+ const revision=await shoppingMode({...options,message:'Keep that same desk and lamp, but swap the organizer for one under $25.',
+  shoppingMission:bundle.shopping_mission,
+  openai:{responses:{create:async(req)=>{
+   assert.equal(JSON.parse(req.input).total_budget,200);
+   return {output_text:JSON.stringify({title:'Desk setup',components:[
+    {label:'Desk',query:'office desk',weight:7,keep_previous:0},
+    {label:'Lamp',query:'desk lamp',weight:2,keep_previous:1},
+    {label:'Organizer',query:'desk organizer',weight:1,max_price:25}
+   ]})};
+  }}},
+  search:async({message})=>({recommendations:message.includes('exact product desk')
+   ? [offer('other-desk',90),offer('desk',120)]
+   : message.includes('exact product lamp') ? [offer('lamp',20)]
+   : [offer('expensive-organizer',26),offer('new-organizer',14)]}),
+ });
+ assert.equal(revision.bundle.known_total,154);
+ assert.deepEqual(revision.recommendations.map(item=>item.title),['desk','lamp','new-organizer']);
  const failed=await shoppingMode({...options,message:'Build a desk setup for $200 total',
   openai:{responses:{create:async()=>({output_text:JSON.stringify({title:'Desk setup',components:[{label:'Desk',query:'desk',weight:1},{label:'Lamp',query:'lamp',weight:1}]})})}},
   search:async({message})=>message.includes('lamp')?Promise.reject(new Error('Search unavailable')):{recommendations:[offer('desk',50)]}

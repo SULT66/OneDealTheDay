@@ -11,15 +11,15 @@
  */
 
 /** Prices move. A stale price is a worse failure than a slow answer. */
-const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_TTL_MS = 15 * 60 * 1000;
 /** Enough rows to cover a busy evening without the table becoming a landfill. */
 const MAX_ROWS = 500;
 /*
  * Part of every cache key, so a product-behaviour change cannot keep serving
- * an answer produced by the previous rules for another six hours. Increment
+ * an answer produced by the previous rules until the previous entry expires. Increment
  * this whenever the shape or acceptance rules of a Delia answer change.
  */
-const CACHE_VERSION = "v9";
+const CACHE_VERSION = "v10";
 
 /**
  * The question, reduced to what it is actually asking.
@@ -47,6 +47,7 @@ function normalizeQuestion(message) {
  * one.
  */
 function cacheKey({ message, messages, shoppingMission, excludedOfferUrls, marketCode, language, productId }) {
+  if (/https?:\/\//i.test(message || "")) return null;
   const question = normalizeQuestion(message);
   if (question.length < 3) return null;
   if (Array.isArray(messages) && messages.length) return null;
@@ -66,7 +67,7 @@ function cacheKey({ message, messages, shoppingMission, excludedOfferUrls, marke
  *
  * A search that found nothing is the one answer that most deserves a second
  * attempt: shops restock, the model has a bad run, a page comes back. Serving
- * a remembered "no shop sells that" instantly, for hours, would turn one bad
+ * a remembered "no shop sells that" instantly, for later requests, would turn one bad
  * run into a bad afternoon.
  *
  * A clarifying question is not kept either. It costs seconds rather than

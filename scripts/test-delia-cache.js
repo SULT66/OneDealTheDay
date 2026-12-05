@@ -30,9 +30,11 @@ assert.strictEqual(
   "the same question written differently produced two keys",
 );
 assert(
-  cacheKey({ message: "candles", marketCode: "us", language: "en" }).startsWith("v9:"),
+  cacheKey({ message: "candles", marketCode: "us", language: "en" }).startsWith("v10:"),
   "A Delia behaviour change did not invalidate answers produced by older rules",
 );
+
+assert.equal(cacheKey({ message: "Check https://shop.example/item", marketCode: "us", language: "en" }), null);
 
 /* Word order carries meaning and is deliberately left alone. */
 assert.notStrictEqual(
