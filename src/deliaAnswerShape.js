@@ -247,6 +247,10 @@ function wantsUsedCondition(request) {
  * @param {{request?: string, narrative?: string, landedPrice: (item: object) => number,
  *   isComparison?: boolean, lowerPriceRequested?: boolean}} options
  */
+function canCompareOfferPrice(item) {
+  return item?.offer_verified !== false;
+}
+
 function arrangeRecommendations(items, options) {
   const list = [...(items || [])];
   if (!list.length) return [];
@@ -265,7 +269,7 @@ function arrangeRecommendations(items, options) {
     return Number.isFinite(price) && price > 0 ? price : 0;
   };
   const allowUsed = wantsUsedCondition(request);
-  const eligibleForPriceRoles = (item) => allowUsed || !isRefurbishedOffer(item);
+  const eligibleForPriceRoles = (item) => canCompareOfferPrice(item) && (allowUsed || !isRefurbishedOffer(item));
   const withCondition = (item) => {
     const condition = offerCondition(item);
     return condition ? { ...item, condition } : item;
@@ -285,14 +289,16 @@ function arrangeRecommendations(items, options) {
     const lowest = cheapestIndex();
     return list.map((item, index) => ({
       ...withCondition(item),
-      position_role: index === 0 && !lowerPriceRequested ? "best_overall" : index === lowest ? "lowest_price" : "alternative",
+      position_role: index === 0 && !lowerPriceRequested && canCompareOfferPrice(item) ? "best_overall" : index === lowest ? "lowest_price" : "alternative",
     }));
   }
 
   const named = Number.isInteger(chosenIndex) && chosenIndex >= 0 && chosenIndex < list.length
     ? chosenIndex
     : narrative ? pickFromNarrative(narrative, list) : -1;
-  const pickIndex = named >= 0 ? named : lowerPriceRequested ? -1 : 0;
+  const pickIndex = named >= 0 && canCompareOfferPrice(list[named])
+    ? named
+    : lowerPriceRequested ? -1 : list.findIndex(canCompareOfferPrice);
   const lowestIndex = cheapestIndex();
   /* A pre-owned console at $589 under a new one at $649 is the real lowest
      price, and hiding it among "Other options" made the new one look like a
@@ -301,7 +307,7 @@ function arrangeRecommendations(items, options) {
   let lowestUsedIndex = -1;
   if (anyNotNew) {
     list.forEach((item, index) => {
-      if (!isRefurbishedOffer(item) || !priceOf(item) || priceOf(item) >= lowestNewPrice) return;
+      if (!canCompareOfferPrice(item) || !isRefurbishedOffer(item) || !priceOf(item) || priceOf(item) >= lowestNewPrice) return;
       if (lowestUsedIndex < 0 || priceOf(item) < priceOf(list[lowestUsedIndex])) lowestUsedIndex = index;
     });
   }
@@ -374,7 +380,8 @@ function shortlistPriceFacts(items, landedPrice, { currency = "USD" } = {}) {
     position: index + 1,
     title: String(item?.title || "").slice(0, 160),
     retailer: String(item?.retailer || "").slice(0, 60),
-    price: priceOf(item) ? money(priceOf(item)) : "price not shown",
+    price: priceOf(item) && canCompareOfferPrice(item) ? money(priceOf(item)) : "current offer not confirmed",
+    offer_verified: canCompareOfferPrice(item),
     condition: offerCondition(item) ||
       (/\bnew\b/i.test(`${item?.title || ""} ${item?.condition || ""}`) ? "new" : "unknown"),
     delivery: String(item?.delivery || "").slice(0, 160),
@@ -382,6 +389,7 @@ function shortlistPriceFacts(items, landedPrice, { currency = "USD" } = {}) {
     availability: String(item?.availability || "").slice(0, 60),
     group: item?.position_role || "",
     also_at: (item?.other_offers || [])
+      .filter(canCompareOfferPrice)
       .slice(0, 3)
       .map((offer) =>
         [offer?.retailer, Number(offer?.price_value) > 0 ? money(offer.price_value) : ""].filter(Boolean).join(" "),
@@ -389,7 +397,7 @@ function shortlistPriceFacts(items, landedPrice, { currency = "USD" } = {}) {
   }));
   const facts = [];
   const priceAt = (product) => priceOf(list[product.position - 1]);
-  const priced = products.filter((product) => priceAt(product));
+  const priced = products.filter((product) => product.offer_verified && priceAt(product));
   const byPrice = [...priced].sort((left, right) => priceAt(left) - priceAt(right));
   const cheapestNew = byPrice.find((product) => product.condition === "new");
   const cheapestUsed = byPrice.find((product) => ["pre_owned", "refurbished", "open_box"].includes(product.condition));
@@ -502,6 +510,7 @@ function measurementSizeMatch(title, requestedSize) {
 
 module.exports = {
   arrangeRecommendations,
+  canCompareOfferPrice,
   isRefurbishedOffer,
   measurementSizeMatch,
   offerCondition,

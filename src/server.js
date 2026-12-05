@@ -153,6 +153,7 @@ const shoppingAssistant = createShoppingAssistant({
   sourceSql,
   market,
   retailerSearch: assistantRetailerSearch,
+  retailerPageHydrationEnabled: true,
 });
 app.set("trust proxy", 1);
 app.disable("x-powered-by");

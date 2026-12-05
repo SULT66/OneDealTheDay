@@ -285,6 +285,13 @@ function OfferRow({
         {/* Her reason on her pick, and anything about a card worth knowing
             before the click: a different edition, a bundle, a size the page
             does not state. */}
+        {rec.offer_verified === false && (
+          <span className="mt-1 block text-xs text-fg-muted">
+            {rec.price_confirmed === false && ui("Price not confirmed")}
+            {rec.price_confirmed === false && !rec.availability && " · "}
+            {(!rec.availability || rec.price_confirmed === true) && ui("Availability not confirmed")}
+          </span>
+        )}
         {rec.quantity_label && <span className="mt-1 block text-xs font-semibold text-fg">{rec.quantity_label}</span>}
         {(rec.pick_reason || rec.note) && (
           <span className="mt-1 block text-xs leading-snug text-fg-muted">
@@ -338,7 +345,7 @@ function OfferRow({
           <span>{ui("Also at")}</span>
           {otherOffers.map((offer) => {
             const otherPrice =
-              offer.price_value != null
+              offer.offer_verified === false ? "" : offer.price_value != null
                 ? formatPrice(offer.price_value, offer.currency || rec.currency || "USD", market)
                 : offer.price || "";
             return (
@@ -350,6 +357,7 @@ function OfferRow({
                 className="font-medium text-fg underline-offset-4 hover:underline"
               >
                 {offer.retailer}
+                {offer.offer_verified === false && <span className="text-fg-muted"> · {ui("Check price and stock")}</span>}
                 {otherPrice && <span className="tnum text-fg-muted"> · {otherPrice}</span>}
                 {offer.quantity_note && <span className="text-fg-muted"> · {offer.quantity_note}</span>}
               </a>
@@ -595,6 +603,7 @@ function DeliaExchange({
             <a href={result.linkedProduct.url} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-4">
               {result.linkedProduct.title}
             </a>
+            {result.linkedProduct.availability && <p className="mt-1">{result.linkedProduct.availability}</p>}
             {result.linkedProduct.price_value != null && result.linkedProduct.currency && (
               <p className="mt-1">{copy("app.delia.listedPrice")}: {formatPrice(result.linkedProduct.price_value,result.linkedProduct.currency)}</p>
             )}
@@ -609,7 +618,7 @@ function DeliaExchange({
               <>
                 <p>{copy("app.delia.itemSubtotal")}: {formatPrice(result.bundle.item_subtotal ?? 0,result.bundle.currency)}</p>
                 <p>{copy("app.delia.knownShipping")}: {formatPrice(result.bundle.known_shipping ?? 0,result.bundle.currency)}</p>
-                <p className="font-semibold">{copy("app.delia.knownTotal")}: {formatPrice(result.bundle.known_total,result.bundle.currency)}</p>
+                <p className="font-semibold">{result.bundle.offers_confirmed === false ? ui("Estimated total") : copy("app.delia.knownTotal")}: {formatPrice(result.bundle.known_total,result.bundle.currency)}</p>
                 {!result.bundle.shipping_complete && <p className="text-xs text-fg-muted">{copy("app.delia.shippingUnknown")}</p>}
               </>
             )}

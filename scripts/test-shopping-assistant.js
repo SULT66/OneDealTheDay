@@ -13,6 +13,9 @@ const {
   missionFromText,
   normalizeAssistantResponse,
   productMetadataFromHtml,
+  hydrateRetailerProductPages,
+  applyOfferEvidence,
+  screenOfferRelevance,
   normalizeDeliaPunctuation,
   recommendationLimit,
   retailerDiscoveryHosts,
@@ -3490,6 +3493,32 @@ const client = {
   ]);
   assert.strictEqual(frames.length, 3, "three different television sizes were merged into one");
 
+  const url = "https://www.target.com/p/-/A-12345678";
+  let requests = 0;
+  const pages = await hydrateRetailerProductPages({
+    sources: [{ url }, { url: "https://unlisted.example.com/p/untrusted-product" }],
+    selectedMarket: { code: "us", currency: "USD" },
+    timeoutMs: 100,
+    fetchFn: async (_url, options) => {
+      requests++;
+      assert.strictEqual(options.redirect, "manual");
+      return new Response(`<meta property="og:title" content="Acme Cordless Drill">
+        <meta property="product:price:amount" content="149.99">
+        <meta property="product:availability" content="https://schema.org/OutOfStock">`,
+        { headers: { "content-type": "text/html" } });
+    },
+  });
+  assert.strictEqual(requests, 1);
+  const stale = applyOfferEvidence({ title: "Acme Cordless Drill", url, price_value: 119.99 }, pages);
+  assert.strictEqual(stale.price_value, 149.99);
+  assert.strictEqual(stale.offer_verified, false);
+  assert.strictEqual(matchesExplicitConstraints(stale, "cordless drill"), false);
+  const other = { title: "Acme Drill Battery Pack", url: "https://www.target.com/p/-/A-98765432" };
+  const relevant = await screenOfferRelevance({
+    openai: { responses: { create: async () => ({ output_text: '{"excluded":[1]}' }) } },
+    model: "fixture", candidates: [stale, other], request: "cordless drill", timeoutMs: 1000,
+  });
+  assert.deepStrictEqual(relevant, [stale]);
   console.log("Product page recognition and duplicate listing checks passed.");
 })().catch((error) => {
   console.error(error);
