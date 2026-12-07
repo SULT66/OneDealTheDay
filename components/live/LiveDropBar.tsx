@@ -46,14 +46,13 @@ export function LiveDropBar({ market }: { market: string }) {
       <div className={styles.banner}>
         <div className={styles.inner}>
           <span className={styles.label}><span aria-hidden="true" />{tr("app.live.stateLive")}</span>
-          <div className={styles.window}>
-            <span className="sr-only">{message}</span>
+          <button className={styles.window} type="button" onClick={() => setPaused(value => !value)}
+            aria-label={`${paused ? "Resume announcement" : "Pause announcement"}. ${message}`}>
             <span className={styles.track} data-paused={paused} aria-hidden="true">
               <span>{message}</span><span>{message}</span>
             </span>
-          </div>
-          <button className={styles.pause} type="button" onClick={() => setPaused(value => !value)}
-            aria-label={paused ? "Resume announcement" : "Pause announcement"}>{paused ? "▶" : "Ⅱ"}</button>
+          </button>
+          <span className={styles.staticMessage}>{message}</span>
           <Link className={styles.join} href={`/${market}/live`}>{tr("app.bar.joinNow")}</Link>
         </div>
       </div>
