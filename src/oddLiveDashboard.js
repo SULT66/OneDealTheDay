@@ -17,10 +17,16 @@ function init(db, now = Date.now()) {
       PRIMARY KEY (market, show_id, sid)
     );
     CREATE INDEX IF NOT EXISTS odd_live_sessions_recent ON odd_live_sessions(market, show_id, pulse);
+    CREATE INDEX IF NOT EXISTS odd_live_sessions_audience ON odd_live_sessions(sid) WHERE show_id>0 AND played=1;
     CREATE TABLE IF NOT EXISTS odd_live_peak (show_id INTEGER PRIMARY KEY, viewers INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS odd_live_diana (
       ts INTEGER PRIMARY KEY, state TEXT NOT NULL, detail TEXT NOT NULL, sample TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS odd_live_incidents (
+      key TEXT PRIMARY KEY, ts INTEGER NOT NULL, market TEXT NOT NULL, show_id INTEGER,
+      kind TEXT NOT NULL, phase TEXT NOT NULL, title TEXT
+    );
+    CREATE INDEX IF NOT EXISTS odd_live_incidents_recent ON odd_live_incidents(market, ts DESC);
     CREATE TABLE IF NOT EXISTS odd_live_signups (
       id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, market TEXT NOT NULL,
       subscriber_id INTEGER NOT NULL, show_id INTEGER, accepted INTEGER NOT NULL, new_opt_in INTEGER NOT NULL
@@ -89,6 +95,51 @@ function recordDiana(db, input, state, detail, now) {
   db.prepare("DELETE FROM odd_live_diana WHERE ts<?").run(now - 7 * DAY);
 }
 
+const INCIDENT_MESSAGES = {
+  controller_offline: "Diana stopped sending updates for at least 30 seconds. The cause of the lost connection is unknown.",
+  controller_error: "Diana reported an error running the stream. No cause was supplied.",
+  process_restarted: "Diana reported that a stream process stopped and had to be restarted.",
+  publisher_missing: "Diana could no longer find the encoder's local video feed and attempted a restart.",
+  render_failed: "Chloe could not finish preparing the video.",
+  script_length: "Chloe's narration could not be fitted to the scheduled time.",
+  delivery_failed: "Diana could not deliver the presentation to the live stream.",
+};
+
+function recordIncident(db, kind, now, {showId = null, key = null} = {}) {
+  if (!Object.hasOwn(INCIDENT_MESSAGES,kind)) return false;
+  const iso = new Date(now).toISOString();
+  const show = showId == null ? db.prepare(`SELECT * FROM odd_tv_shows
+    WHERE status IN ('live','ended') AND created_at<=? AND (end_at IS NULL OR end_at>?)
+    ORDER BY id DESC LIMIT 1`).get(iso, iso) :
+    db.prepare("SELECT * FROM odd_tv_shows WHERE id=?").get(showId);
+  if (showId != null && !show) return false;
+  const market = show?.market ?? db.prepare("SELECT market FROM odd_tv_rotation_control WHERE id=1 AND enabled=1").get()?.market;
+  if (!market) return false;
+  const live = show && Date.parse(show.start_at) <= now && (!show.script_text || show.qna_start_at);
+  const phase = live ? "on_air" : show ? "preparing" : "between_products";
+  return db.prepare("INSERT OR IGNORE INTO odd_live_incidents VALUES(?,?,?,?,?,?,?)")
+    .run(key ?? `${kind}:${show?.id ?? market}:${now}`, now, market, show?.id ?? null, kind, phase,
+      show ? titleFor(db, show.product_ids) : null).changes === 1;
+}
+
+function recordControllerGap(db, now, control = tv.getBroadcastControl(db,now)) {
+  const seen = Date.parse(control.last_seen ?? "");
+  if (control.desired_state !== "running" || control.controller_online || !Number.isFinite(seen)) return false;
+  return recordIncident(db,"controller_offline",seen + 30_000,{key:`controller_offline:${seen}`});
+}
+
+function recordControllerTransition(db, previous, next, now) {
+  recordControllerGap(db,now,previous);
+  if (next.desired_state !== "running") return;
+  if (previous.detail !== next.detail && next.detail.startsWith("RTSP publisher")) {
+    recordIncident(db,"publisher_missing",now);
+  } else if (previous.detail !== next.detail && next.detail.startsWith("Restarting stopped ODD Live process:")) {
+    recordIncident(db,"process_restarted",now);
+  } else if (next.actual_state === "error" && previous.actual_state !== "error") {
+    recordIncident(db,"controller_error",now);
+  }
+}
+
 function recordSignup(db, { email, market, now, accepted, newOptIn }) {
   const subscriber = db.prepare("SELECT id FROM subscribers WHERE email=?").get(email);
   if (!subscriber) return;
@@ -124,6 +175,14 @@ function snapshot(db, { market, timezone, days, now = Date.now() }) {
     FROM odd_live_sessions WHERE market=? AND show_id>0 AND seen>=?
   `).get(market, since);
   const visitors = db.prepare("SELECT COUNT(*) AS n FROM odd_live_sessions WHERE market=? AND show_id=0 AND seen>=?").get(market, since).n;
+  const audienceTotals = db.prepare(`SELECT
+    COUNT(DISTINCT CASE WHEN played=1 THEN sid END) AS viewers,
+    COALESCE(SUM(played),0) AS plays,
+    COALESCE(SUM(watch_ms),0) AS watch_ms,
+    COALESCE(SUM(clicks),0) AS clicks
+    FROM odd_live_sessions WHERE market=? AND show_id>0`).get(market);
+  const viewersAllMarkets = db.prepare(`SELECT COUNT(DISTINCT sid) AS n FROM odd_live_sessions
+    WHERE show_id>0 AND played=1`).get().n;
   const live = show ? db.prepare("SELECT COUNT(*) AS n FROM odd_live_sessions WHERE market=? AND show_id=? AND pulse>=?")
     .get(market, show.show_id, now - ACTIVE_MS).n : 0;
   const peak = db.prepare(`
@@ -140,6 +199,7 @@ function snapshot(db, { market, timezone, days, now = Date.now() }) {
       (SELECT COUNT(*) FROM odd_tv_product_presentations WHERE show_id=recent.id) AS presentations,
       (SELECT COUNT(*) FROM odd_live_sessions WHERE show_id=recent.id AND played=1) AS viewers,
       (SELECT COALESCE(SUM(clicks),0) FROM odd_live_sessions WHERE show_id=recent.id) AS clicks,
+      (SELECT COALESCE(SUM(stalls),0) FROM odd_live_sessions WHERE show_id=recent.id) AS stalls,
       (SELECT COALESCE(SUM(watch_ms),0) FROM odd_live_sessions WHERE show_id=recent.id) AS watch_ms
     FROM recent LEFT JOIN odd_live_peak p ON p.show_id=recent.id ORDER BY recent.start_at DESC,recent.id DESC
   `).all(market, sinceIso).map(({product_ids, ...entry}) => ({
@@ -162,10 +222,15 @@ function snapshot(db, { market, timezone, days, now = Date.now() }) {
     SELECT ts,state,detail,sample FROM odd_live_diana WHERE ts>=? ORDER BY ts DESC LIMIT 240
   `).all(now - 3_600_000).reverse().map(({sample,...row}) => ({...row,...JSON.parse(sample)}));
   const measurementSince = db.prepare("SELECT since FROM odd_live_measurement WHERE id=1").get().since;
+  const incidents = db.prepare(`SELECT i.*,s.start_at FROM odd_live_incidents i
+    LEFT JOIN odd_tv_shows s ON s.id=i.show_id WHERE i.market=? AND i.ts>=? ORDER BY i.ts DESC LIMIT 30`)
+    .all(market,since).map(({start_at,...row})=>({...row,message:INCIDENT_MESSAGES[row.kind],
+      elapsed_ms:row.phase==="on_air"&&start_at?Math.max(0,row.ts-Date.parse(start_at)):null}));
   return {
     now, since: Math.max(since, measurementSince), measurementSince, control, current,
     rotation: rotationStatus.market === market ? rotationStatus : null,
-    audience: {...counts, visitors, live, peak}, shows, subscriptions: {...signups,...subscribers}, mail, diana,
+    audience: {...counts, visitors, live, peak}, audienceTotals: {...audienceTotals, viewersAllMarkets},
+    incidents, shows, subscriptions: {...signups,...subscribers}, mail, diana,
   };
 }
 
@@ -173,4 +238,4 @@ function titleFor(db, productIds) {
   return db.prepare("SELECT title FROM products WHERE id=?").get(JSON.parse(productIds)[0] ?? 0)?.title ?? null;
 }
 
-module.exports = { init, recordEvent, recordSignup, recordDiana, snapshot };
+module.exports = { init, recordEvent, recordSignup, recordDiana, recordIncident, recordControllerGap, recordControllerTransition, snapshot };

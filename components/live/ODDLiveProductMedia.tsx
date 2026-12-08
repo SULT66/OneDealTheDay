@@ -71,14 +71,18 @@ export function ProductInset({url,title,start,serverNow,cue}:{url:string;title:s
     }} onEnded={()=>setFinished(true)} onError={()=>setFinished(true)}/>;
 }
 
-export function LiveInterlude() {
-  return <div className={styles.interlude} aria-hidden="true">
+export function LiveInterlude({visible,starting,countdown}:{visible:boolean;starting:boolean;countdown:number|null}) {
+  return <div className={styles.interlude} data-visible={visible} aria-hidden="true">
     <div className={styles.interludeTitles}>
       <div className={styles.interludeBrand}>
         <img src="/brand/onedailydrop-tag-v2.webp" alt="" width={40} height={48}/>
         <span>OneDailyDrop</span>
       </div>
       <strong>Live Drop</strong>
+      {starting?<div className={styles.interludeCue}>
+        <span>Chloe is coming up</span>
+        {countdown!=null?<b>{countdown}</b>:null}
+      </div>:null}
     </div>
   </div>;
 }

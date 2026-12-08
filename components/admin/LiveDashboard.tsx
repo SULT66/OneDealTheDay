@@ -17,11 +17,13 @@ type Dashboard = {
   current: { id: number; title: string | null; end: string | null; phase: string; position: Position | null; error?: string } | null;
   rotation: { enabled: boolean; day: string; selected: number; scripted: number; started: number; aired?: number; detail: string } | null;
   audience: { visitors: number; live: number; peak: number | null; viewers: number; unverified: number; watch_ms: number; clicks: number; stalls: number };
+  audienceTotals: { viewers: number; viewersAllMarkets: number; plays: number; watch_ms: number; clicks: number };
+  incidents: { key: string; ts: number; show_id: number | null; title: string | null; phase: string; elapsed_ms: number | null; message: string }[];
   subscriptions: { active: number; opted_out: number; new_opt_ins: number; attempts: number; accepted: number };
   mail: { ts: number; show_id: number | null; recipient: string; accepted: number }[];
   shows: {
     id: number; title: string | null; start_at: string; end_at: string | null; script_error: string | null;
-    presentations: number; viewers: number; peak: number | null; clicks: number; watch_ms: number; position: Position | null;
+    presentations: number; viewers: number; peak: number | null; clicks: number; stalls: number; watch_ms: number; position: Position | null;
   }[];
   diana: Diana[];
 };
@@ -39,6 +41,11 @@ function duration(ms: number) {
   const total = Math.max(0, Math.floor(ms / 1000));
   return total >= 3600 ? `${Math.floor(total / 3600)}h ${Math.floor(total / 60) % 60}m` :
     `${Math.floor(total / 60)}m ${total % 60}s`;
+}
+function presentationError(code: string) {
+  if (code === "script_length") return "Narration did not fit the slot";
+  if (code === "update_required") return "Diana needs an update to play this presentation";
+  return "Presentation failed";
 }
 
 export function LiveDashboard({ adminKey, active }: { adminKey: string; active: boolean }) {
@@ -111,7 +118,7 @@ export function LiveDashboard({ adminKey, active }: { adminKey: string; active: 
           <p>{current?.position ? `Product ${current.position.product_index} of ${current.position.product_count}` : current ? `Show #${current.id}` : "OneDailyDrop · " + market.toUpperCase()}
             {current?.end && broadcastLive ? ` · ${duration(Date.parse(current.end) - data.now)} left` : ""}
           </p>
-          {(current?.error || data.control.detail || rotation?.detail) && <p className={styles.warning}>{current?.error || data.control.detail || rotation?.detail}</p>}
+          {(current?.error || data.control.detail || rotation?.detail) && <p className={styles.warning}>{current?.error ? presentationError(current.error) : data.control.detail || rotation?.detail}</p>}
         </div>
         <div className={styles.signal}>
           <span>Diana controller</span>
@@ -130,10 +137,23 @@ export function LiveDashboard({ adminKey, active }: { adminKey: string; active: 
       <section className={styles.metrics} aria-label="Audience metrics">
         <Metric label="Watching now" value={num(audience.live)} note={`Verified playback · peak ${num(audience.peak ?? 0)}`} accent />
         <Metric label="Live page visits" value={num(audience.visitors)} note="Unique browser tabs" />
-        <Metric label="Watched a show" value={num(audience.viewers)} note={`${num(audience.unverified)} used an embedded player with no playback signal`} />
+        <Metric label="Unique viewing sessions" value={num(audience.viewers)} note={`${num(audience.unverified)} used a backup player with unverified playback`} />
         <Metric label="Total watch time" value={duration(audience.watch_ms)} note={`${num(audience.stalls)} observed buffering events`} />
         <Metric label="Shop clicks" value={num(audience.clicks)} note="Clicks from the player" />
       </section>
+      <Panel title="All-time audience">
+        <p>Since {at(data.measurementSince, timezone, true)} for this market. Counts use anonymous browser tabs.</p>
+        <div className={styles.metrics}>
+          <Metric label="Unique viewing sessions" value={num(data.audienceTotals.viewers)} note="One count per tab across products" />
+          <Metric label="Across all markets" value={num(data.audienceTotals.viewersAllMarkets)} note="Unique viewing sessions" />
+          <Metric label="Product presentations watched" value={num(data.audienceTotals.plays)} note="One count per tab per presentation" />
+          <Metric label="Total watch time" value={duration(data.audienceTotals.watch_ms)} />
+          <Metric label="Shop clicks" value={num(data.audienceTotals.clicks)} />
+        </div>
+      </Panel>
+      <Panel title="Stream incident log">
+        <IncidentList data={data} timezone={timezone} />
+      </Panel>
       <section className={styles.split}>
         <Panel title="Product rotation">
           {rotation ? <>
@@ -169,9 +189,7 @@ export function LiveDashboard({ adminKey, active }: { adminKey: string; active: 
           </dl>
           <Trend rows={data.diana} timezone={timezone} />
         </Panel>
-        <Panel title="Stream incidents">
-          <IncidentList data={data} timezone={timezone} />
-          <h4>Reported GPU compute processes</h4>
+        <Panel title="GPU processes">
           {latest?.processes ? latest.processes.length ? <ul className={styles.timeline}>
             {latest.processes.map(proc => <li key={proc.pid}>{proc.name || "Unnamed process"} <small>PID {proc.pid}</small></li>)}
           </ul> : <p>No compute processes reported in the last sample.</p> : <p>Process data unavailable from Diana.</p>}
@@ -193,17 +211,18 @@ export function LiveDashboard({ adminKey, active }: { adminKey: string; active: 
       <Panel title="Recent shows">
         <p>Last 30 shows in the selected period. Playback and clicks are available from {at(data.measurementSince, timezone, true)}.</p>
         {data.shows.length ? <div className={styles.tableWrap}><table>
-          <thead><tr><th>Product</th><th>Start</th><th>Result</th><th>Watched</th><th>Peak</th><th>Watch time</th><th>Clicks</th></tr></thead>
+          <thead><tr><th>Product</th><th>Start</th><th>Result</th><th>Watched</th><th>Peak</th><th>Watch time</th><th>Buffering</th><th>Clicks</th></tr></thead>
           <tbody>{data.shows.map(show => {
             const measured = Date.parse(show.start_at) >= data.measurementSince;
             return <tr key={show.id}>
               <th scope="row"><span title={show.title ?? undefined}>{show.title ?? "Product unavailable"}</span>
                 <small>#{show.id}{show.position ? ` · Product ${show.position.product_index}/${show.position.product_count}` : ""}</small></th>
               <td>{at(show.start_at, timezone, true)}</td>
-              <td>{show.script_error ? show.script_error : show.presentations ? "Playback acknowledged" : show.id === current?.id ? phase : "No playback acknowledgement"}</td>
+              <td>{show.script_error ? presentationError(show.script_error) : show.presentations ? "Playback confirmed" : show.id === current?.id ? phase : "Playback unconfirmed"}</td>
               <td>{num(measured || show.viewers ? show.viewers : null)}</td>
               <td>{num(measured || show.peak ? show.peak ?? 0 : null)}</td>
               <td>{measured || show.watch_ms ? duration(show.watch_ms) : "—"}</td>
+              <td>{num(measured || show.stalls ? show.stalls : null)}</td>
               <td>{num(measured || show.clicks ? show.clicks : null)}</td>
             </tr>;
           })}</tbody>
@@ -243,26 +262,17 @@ function Trend({ rows, timezone }: { rows: Diana[]; timezone: string }) {
 }
 
 function IncidentList({ data, timezone }: { data: Dashboard; timezone: string }) {
-  const incidents: { ts: number; text: string }[] = [];
-  data.diana.forEach((row, index) => {
-    const previous = data.diana[index - 1];
-    const details: string[] = [];
-    if (row.errors) details.push(`${row.errors} failed controller requests (${row.last_error || "unknown error"})`);
-    if (row.detail && row.detail !== previous?.detail) details.push(row.detail);
-    if (previous && previous.state !== row.state) details.push(`${previous.state} → ${row.state}`);
-    if (previous && row.ts - previous.ts > 45_000) details.push(`Telemetry resumed after ${duration(row.ts - previous.ts)}`);
-    if (row.processes && previous?.processes) {
-      const started = row.processes.filter(proc => !previous.processes?.some(old => old.pid === proc.pid));
-      if (started.length) details.push(`GPU process appeared: ${started.map(proc => proc.name || proc.pid).slice(0, 3).join(", ")}`);
-    }
-    if (row.gpu_pct != null && previous?.gpu_pct != null && previous.gpu_pct - row.gpu_pct >= 25)
-      details.push(`GPU load fell from ${previous.gpu_pct}% to ${row.gpu_pct}%`);
-    if (details.length) incidents.push({ ts: row.ts, text: details.join(" · ") });
-  });
   return <>
     {!data.control.controller_online && data.control.desired_state === "running" && <p className={styles.notice}>Diana is offline while the stream is requested.</p>}
-    {incidents.length ? <ul className={styles.timeline}>
-      {incidents.slice(-8).reverse().map(item => <li key={item.ts}><time>{at(item.ts, timezone)}</time>{item.text}</li>)}
-    </ul> : <p>{data.diana.length ? "No incidents recorded in the recent hour." : "Incident history starts when Diana reports telemetry."}</p>}
+    {data.incidents.length ? <ul className={styles.timeline}>
+      {data.incidents.map(item => <li key={item.key}>
+        <time dateTime={new Date(item.ts).toISOString()}>{at(item.ts, timezone, true)}</time>
+        <strong>{item.phase === "on_air" ? item.elapsed_ms == null ? "During the show" : `${duration(item.elapsed_ms)} into the show` :
+          item.phase === "preparing" ? "While preparing" : "Between products"}</strong>
+        {item.show_id ? ` · Show #${item.show_id}` : ""}{item.title ? ` · ${item.title}` : ""}
+        <p>{item.message}</p>
+      </li>)}
+    </ul> : <p>No broadcast incidents recorded in this period.</p>}
+    <p>Viewer buffering is counted under Recent shows.</p>
   </>;
 }

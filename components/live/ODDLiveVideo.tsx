@@ -6,7 +6,7 @@ import { recordLiveTvEvent } from "@/lib/analyticsSession";
 import styles from "./ODDLiveChannel.module.css";
 
 /** Own the video element so landscape framing and audio controls stay usable. */
-export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId, showStart, reconnecting = false, onUnavailable, onPresentationReady }: {
+export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId, showStart, reconnecting = false, onUnavailable, onPresentationReady, onCountdown }: {
   embedUrl: string;
   market: string;
   showId?: number;
@@ -16,6 +16,7 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
   reconnecting?: boolean;
   onUnavailable: (value: boolean) => void;
   onPresentationReady: (showId: number) => void;
+  onCountdown: (seconds: number | null) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);
@@ -30,23 +31,32 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !showId || !ready || failed || reconnecting) return;
+    if (!video || !ready || failed || reconnecting) return;
     const start = Date.parse(showStart ?? "");
+    if (!Number.isFinite(start)) return;
+    const clearCountdown = () => onCountdown(null);
     const reportPresentationReady = () => {
-      if (video.paused || video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      if (video.paused || video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        clearCountdown();
+        return;
+      }
       const date = playbackDate.current?.();
-      // When the HLS stream carries timestamps, wait for the actual media to reach this slot.
-      if (date != null && Number.isFinite(start) && date < start) return;
-      onPresentationReady(showId);
+      const remaining = date != null ? start - date : null;
+      onCountdown(remaining != null && remaining > 0 && remaining <= 3000 ? Math.ceil(remaining / 1000) : null);
+      if (showId && (remaining == null || remaining <= 0)) onPresentationReady(showId);
     };
     reportPresentationReady();
     video.addEventListener("playing", reportPresentationReady);
     video.addEventListener("timeupdate", reportPresentationReady);
+    const interrupted = ["waiting", "stalled", "pause", "seeking"];
+    interrupted.forEach(event => video.addEventListener(event, clearCountdown));
     return () => {
       video.removeEventListener("playing", reportPresentationReady);
       video.removeEventListener("timeupdate", reportPresentationReady);
+      interrupted.forEach(event => video.removeEventListener(event, clearCountdown));
+      clearCountdown();
     };
-  }, [showId, showStart, ready, failed, reconnecting, onPresentationReady]);
+  }, [showId, showStart, ready, failed, reconnecting, onPresentationReady, onCountdown]);
 
   useEffect(() => {
     const video = videoRef.current;

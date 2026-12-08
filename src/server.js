@@ -4164,6 +4164,8 @@ dianaRecovery.register({
 });
 const runOddTvRotation=oddTvRotation.createRunner({db,generateScript:generateOddTvScript,timezoneFor:rotationTimezone});
 function tickOddTvRotation(){
+  try { oddLiveDashboard.recordControllerGap(db,Date.now()); }
+  catch(error) { console.warn("[odd-tv] incident measurement failed",error.name); }
   void runOddTvRotation().catch(error=>console.warn("[odd-tv] rotation tick failed",error.name));
 }
 if(oddTvEnabled)cron.schedule("*/3 * * * * *",tickOddTvRotation);
@@ -4179,10 +4181,12 @@ app.get("/api/odd-tv/live",(req,res)=>{
   const marketCode=normalizeMarket(req.query?.market)||"us";
   const now=Date.now();
   const show=oddTv.publicShow(db,marketCode,now);
+  const upcoming=show?null:oddTv.publicChannelStatus(db,marketCode,now);
   const broadcast=oddTvRotation.playback(db,marketCode,now);
   return res.json({
     show:show?{...show,rotation:oddTvRotation.position(db,show.show_id),
       media:show.product?oddTvMedia.get(db,show.product.id):null}:null,
+    upcoming_start_at:upcoming?.state==="scheduled"&&Date.parse(upcoming.start_at)-now<=8000?upcoming.start_at:null,
     lineup:broadcast.standby?oddTvRotation.publicLineup(db,marketCode,rotationTimezone(marketCode),show,now):null,
     ...broadcast,
   });
@@ -4401,8 +4405,12 @@ app.post("/api/odd-tv/worker/heartbeat",oddWorkerAuth,(req,res)=>{
     const state=String(req.body?.state||"");
     const detail=String(req.body?.detail||"").slice(0,240);
     const now=Date.now();
+    const previous=oddTv.getBroadcastControl(db,now);
     const control=oddTv.updateBroadcastHeartbeat(db,{state,detail},now);
-    try { oddLiveDashboard.recordDiana(db,req.body?.telemetry,state,detail,now); }
+    try {
+      oddLiveDashboard.recordControllerTransition(db,previous,control,now);
+      oddLiveDashboard.recordDiana(db,req.body?.telemetry,state,detail,now);
+    }
     catch(error) { console.warn("[odd-tv] telemetry measurement failed", error.name); }
     return res.json({ok:true,...control});
   }catch(error){return res.status(400).json({error:error.message});}
@@ -4590,6 +4598,11 @@ app.post("/api/odd-tv/worker/ack",oddWorkerAuth,(req,res)=>{
   const lease=oddTvLeases.check(key,token);
   if(!lease)return res.status(409).json({error:"Expired or invalid lease."});
   if(req.body?.aired!==true){
+    if(lease.metadata?.opening===true&&(req.body?.stream_delivery_failed===true||req.body?.script_preparation_failed===true)){
+      const reason=req.body.stream_delivery_failed===true?"delivery_failed":req.body.script_error==="script_length"?"script_length":"render_failed";
+      try { oddLiveDashboard.recordIncident(db,reason,Date.now(),{showId:id}); }
+      catch(error) { console.warn("[odd-tv] presentation incident failed",error.name); }
+    }
     if(req.body?.stream_delivery_failed===true&&lease.metadata?.opening===true){
       db.prepare("UPDATE odd_tv_shows SET script_error='render_failed',script_measured_ms=NULL,qna_start_at=NULL WHERE id=? AND status='live' AND script_text IS NOT NULL")
         .run(id);
