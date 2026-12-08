@@ -22,6 +22,15 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
   const [muted, setMuted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const wasReconnecting = useRef(false);
+  const viewerPaused = useRef(false);
+  const livePosition = useRef<(() => number | null) | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!showId || !video || viewerPaused.current || video.seeking) return;
+    const position = livePosition.current?.();
+    if (position != null && position - video.currentTime > 4) video.currentTime = position;
+  }, [showId]);
 
   useEffect(() => {
     if (failed && wasReconnecting.current && !reconnecting)
@@ -40,18 +49,26 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
     const video = videoRef.current;
     if (!video) return;
     setReady(false);
+    video.autoplay = !viewerPaused.current;
     const base = new URL(embedUrl);
     base.pathname = base.pathname.replace(/\/?$/, "/");
     const endpoint = new URL("index.m3u8", base);
     endpoint.search = base.search;
     let disposed = false;
     let hls: Hls | null = null;
+    let hasData = false;
+    livePosition.current = () => {
+      if (hls) return hls.liveSyncPosition;
+      const ranges = video.seekable;
+      return ranges.length ? Math.max(ranges.start(ranges.length - 1), ranges.end(ranges.length - 1) - 3) : null;
+    };
     const reportFailure = () => {
       if (disposed) return;
       window.clearTimeout(timeout);
       setFailed(true);
     };
     const startPlayback = async () => {
+      if (viewerPaused.current) return;
       try {
         await video.play();
       } catch (error) {
@@ -64,7 +81,28 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
     const timeout = window.setTimeout(() => {
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) reportFailure();
     }, 15000);
-    const markReady = () => { window.clearTimeout(timeout); setReady(true); setFailed(false); };
+    let lastTime = video.currentTime;
+    let lastProgress = performance.now();
+    const markReady = () => {
+      hasData = true;
+      lastProgress = performance.now();
+      window.clearTimeout(timeout);
+      setReady(true);
+      setFailed(false);
+    };
+    const progressCheck = window.setInterval(() => {
+      const now = performance.now();
+      if (!hasData || viewerPaused.current || document.hidden || video.seeking || video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+        lastProgress = now;
+        return;
+      }
+      if (now - lastProgress >= 8000) {
+        window.clearInterval(progressCheck);
+        reportFailure();
+        setAttempt(epoch => epoch + 1);
+      }
+    }, 1000);
     video.addEventListener("loadeddata", markReady);
     if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.addEventListener("error", reportFailure);
@@ -96,6 +134,8 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
     return () => {
       disposed = true;
       window.clearTimeout(timeout);
+      window.clearInterval(progressCheck);
+      livePosition.current = null;
       video.removeEventListener("loadeddata", markReady);
       video.removeEventListener("error", reportFailure);
       hls?.destroy();
@@ -140,6 +180,7 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
   function togglePlayback() {
     const video=videoRef.current;
     if(!video)return;
+    viewerPaused.current=!video.paused;
     if(video.paused)void video.play().catch(()=>{});
     else video.pause();
   }
@@ -149,7 +190,10 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
     if(!video)return;
     video.muted=!video.muted;
     setMuted(video.muted);
-    if(!video.muted&&video.paused)void video.play().catch(()=>{});
+    if(!video.muted&&video.paused){
+      viewerPaused.current=false;
+      void video.play().catch(()=>{});
+    }
   }
 
   return <>
