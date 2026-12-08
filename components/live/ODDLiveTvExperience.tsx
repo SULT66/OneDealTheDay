@@ -33,12 +33,17 @@ export function ODDLiveTvExperience({
   const [standby,setStandby]=useState(false);
   const [reconnecting,setReconnecting]=useState(false);
   const [videoUnavailable,setVideoUnavailable]=useState(false);
+  const [presentationId,setPresentationId]=useState<number|null>(null);
   const [viewerCount,setViewerCount]=useState(0);
   const [lineup,setLineup]=useState<LiveLineup|null>(null);
   const refreshing=useRef(false);
   const seenShow=useRef(false);
   const endCallback=useRef(onShowEnd);
   useEffect(()=>{endCallback.current=onShowEnd;},[onShowEnd]);
+  const updateAvailability=useCallback((unavailable:boolean)=>{
+    setVideoUnavailable(unavailable);
+    if(unavailable)setPresentationId(null);
+  },[]);
 
   const refresh=useCallback(async()=>{
     if(refreshing.current)return;
@@ -97,10 +102,11 @@ export function ODDLiveTvExperience({
 
   const product=show?.product;
   const offer=product?formatOffer(product):null;
-  const onAir=show?.state==="live";
+  const live=show?.state==="live";
+  const onAir=live&&show.show_id===presentationId&&!reconnecting&&!videoUnavailable;
   const next=lineup?.products.find(item=>item.status==="next");
-  const waiting=!compact&&!onAir&&(loading||standby||reconnecting||videoUnavailable);
-  const preview=waiting?(next??lineup?.products.find(item=>item.status==="upcoming")):null;
+  const waiting=!compact&&!onAir&&(loading||live||standby||reconnecting||videoUnavailable);
+  const preview=waiting?(product??next??lineup?.products.find(item=>item.status==="upcoming")):null;
   const previewPhoto=httpsLink(preview?.image_url);
   const photos=[...new Set([product?.image_url,...(show?.media?.images??[])].map(httpsLink).filter((url):url is string=>Boolean(url)))];
   const affiliate=httpsLink(product?.affiliate_url);
@@ -118,14 +124,14 @@ export function ODDLiveTvExperience({
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={`${styles.broadcastLayout}${waiting?` ${styles.waitingLayout}`:""}`}>
         <div className={styles.videoColumn}>
-          <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting}
-            onUnavailable={setVideoUnavailable}
+          <ODDLiveVideo market={market} showId={show?.show_id} showStart={show?.start_at} embedUrl={embedUrl} reconnecting={reconnecting}
+            onUnavailable={updateAvailability} onPresentationReady={setPresentationId}
             stageContent={waiting?<LiveInterlude/>:null}>{displayControls}</ODDLiveVideo>
         </div>
         <aside className={styles.onAir} aria-label="Live product information">
           <div className={styles.liveStatus}>
             <span role="status" className={onAir&&!reconnecting&&!videoUnavailable?styles.liveBadge:styles.offlineBadge}>
-              <span className={styles.statusDot} aria-hidden="true"/>{loading?"Connecting…":reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":standby?"Next product soon":"Standby"}
+              <span className={styles.statusDot} aria-hidden="true"/>{loading?"Connecting…":reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":live?"Starting presentation…":standby?"Next product soon":"Standby"}
             </span>
             {onAir&&show.rotation?<span className={styles.productPosition}>
               <span className={styles.positionFull}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>
@@ -137,15 +143,15 @@ export function ODDLiveTvExperience({
             {preview?<>
               <ProductGallery key={preview.id} photos={previewPhoto?[previewPhoto]:[]} title={preview.title}/>
               <div className={styles.waitingDetails}>
-                <p className={styles.waitingLabel}>{next?"Up next":"In the lineup"}</p>
+                <p className={styles.waitingLabel}>{product||next?"Up next":"In the lineup"}</p>
                 <h3 title={preview.title}>{preview.title}</h3>
               </div>
             </>:<div className={styles.waitingSkeleton} aria-hidden="true">
               <span/><span/><span/>
             </div>}
           </section>:null}
-          {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
-          {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
+          {onAir?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
+          {onAir&&product?<OfferPrices offer={offer}/>:null}
           {compact&&onAir&&product?<section className={styles.miniProduct} aria-label="Featured product">
             <ProductGallery key={product.id} photos={photos.slice(0,1)} title={product.title}/>
             <p title={product.title}>{product.title}</p>

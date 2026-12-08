@@ -87,8 +87,11 @@
 .fullscreen { position:fixed; inset:0; z-index:100; max-width:none; height:100dvh; padding:0; overflow:auto; overscroll-behavior:contain; background:#101110; }
 .fullscreen .shell { width:100%; min-height:100%; border:0; border-radius:0; background:#101110; }
 .fullscreen .experience { width:100%; max-width:max(1000px,calc((100dvh - 64px) * 2.46)); margin:0 auto; }
-.interlude { position:absolute; inset:0; z-index:2; display:grid; place-items:center; overflow:hidden; background:#0f160f; pointer-events:none; }
-.interlude video { width:100%; height:100%; object-fit:cover; }
+.interlude { position:absolute; inset:0; z-index:2; display:grid; align-items:center; overflow:hidden; background:linear-gradient(115deg,#101910 70%,#26421e 70%); pointer-events:none; }
+.interludeBrand { padding-inline:10%; font-size:10cqw; font-weight:900; letter-spacing:-.05em; }
+.interludeBrand span { color:var(--lime); }
+.interlude video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:0; }
+.interlude video[data-ready="true"] { opacity:1; }
 .waitingLayout .onAir {
   align-self:stretch;
   grid-template-rows:auto 1fr;

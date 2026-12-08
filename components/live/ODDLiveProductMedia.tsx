@@ -72,15 +72,10 @@ export function ProductInset({url,title,start,serverNow,cue}:{url:string;title:s
 }
 
 export function LiveInterlude() {
-  const [visible,setVisible]=useState(true);
-  useEffect(()=>{
-    const timer=window.setTimeout(()=>setVisible(false),7000);
-    return()=>window.clearTimeout(timer);
-  },[]);
-  if(!visible)return null;
   return <div className={styles.interlude} aria-hidden="true">
+    <span className={styles.interludeBrand}>OneDaily<span>Drop</span></span>
     <video src="/media/odd-live-transition.mp4" autoPlay muted playsInline preload="auto"
-      onEnded={()=>setVisible(false)} onError={()=>setVisible(false)}/>
+      onLoadedData={event=>{event.currentTarget.dataset.ready="true";}}/>
   </div>;
 }
 
