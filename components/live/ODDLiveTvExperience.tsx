@@ -29,6 +29,7 @@ export function ODDLiveTvExperience({
   onCompactToggle,fullscreen=false,onShowEnd,
 }:Props) {
   const [show,setShow]=useState<Show|null>(null);
+  const [loading,setLoading]=useState(true);
   const [standby,setStandby]=useState(false);
   const [reconnecting,setReconnecting]=useState(false);
   const [videoUnavailable,setVideoUnavailable]=useState(false);
@@ -44,9 +45,9 @@ export function ODDLiveTvExperience({
     refreshing.current=true;
     try {
       const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
-      if(!current?.ok){if(seenShow.current)setReconnecting(true);return;}
+      if(!current?.ok){setReconnecting(true);setLoading(false);return;}
       const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean;reconnecting?:boolean;lineup?:LiveLineup|null}|null;
-      if(!data)return;
+      if(!data){setReconnecting(true);setLoading(false);return;}
       if(data.show?.state==="live"||data.standby)seenShow.current=true;
       if(data.show===null&&!data.standby&&seenShow.current)endCallback.current?.();
       setShow(data.show||null);
@@ -54,6 +55,7 @@ export function ODDLiveTvExperience({
       setReconnecting(Boolean(data.reconnecting));
       setViewerCount(Number(data.show?.viewer_count)||0);
       setLineup(data.lineup??null);
+      setLoading(false);
     } finally { refreshing.current=false; }
   },[market]);
 
@@ -97,7 +99,7 @@ export function ODDLiveTvExperience({
   const offer=product?formatOffer(product):null;
   const onAir=show?.state==="live";
   const next=lineup?.products.find(item=>item.status==="next");
-  const waiting=!compact&&standby&&!onAir;
+  const waiting=!compact&&!onAir&&(loading||standby||reconnecting||videoUnavailable);
   const preview=waiting?(next??lineup?.products.find(item=>item.status==="upcoming")):null;
   const previewPhoto=httpsLink(preview?.image_url);
   const photos=[...new Set([product?.image_url,...(show?.media?.images??[])].map(httpsLink).filter((url):url is string=>Boolean(url)))];
@@ -123,7 +125,7 @@ export function ODDLiveTvExperience({
         <aside className={styles.onAir} aria-label="Live product information">
           <div className={styles.liveStatus}>
             <span role="status" className={onAir&&!reconnecting&&!videoUnavailable?styles.liveBadge:styles.offlineBadge}>
-              <span className={styles.statusDot} aria-hidden="true"/>{reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":standby?"Next product soon":"Standby"}
+              <span className={styles.statusDot} aria-hidden="true"/>{loading?"Connecting…":reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":standby?"Next product soon":"Standby"}
             </span>
             {onAir&&show.rotation?<span className={styles.productPosition}>
               <span className={styles.positionFull}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>
@@ -138,7 +140,9 @@ export function ODDLiveTvExperience({
                 <p className={styles.waitingLabel}>{next?"Up next":"In the lineup"}</p>
                 <h3 title={preview.title}>{preview.title}</h3>
               </div>
-            </>:<p className={styles.waitingLabel}>Preparing the next product</p>}
+            </>:<div className={styles.waitingSkeleton} aria-hidden="true">
+              <span/><span/><span/>
+            </div>}
           </section>:null}
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
