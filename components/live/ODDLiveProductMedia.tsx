@@ -71,7 +71,7 @@ export function ProductInset({url,title,start,serverNow,cue}:{url:string;title:s
     }} onEnded={()=>setFinished(true)} onError={()=>setFinished(true)}/>;
 }
 
-export function LiveInterlude({next}:{next?:LineupProduct}) {
+export function LiveInterlude() {
   const [visible,setVisible]=useState(true);
   useEffect(()=>{
     const timer=window.setTimeout(()=>setVisible(false),7000);
@@ -81,7 +81,6 @@ export function LiveInterlude({next}:{next?:LineupProduct}) {
   return <div className={styles.interlude} aria-hidden="true">
     <video src="/media/odd-live-transition.mp4" autoPlay muted playsInline preload="auto"
       onEnded={()=>setVisible(false)} onError={()=>setVisible(false)}/>
-    <span className={styles.interludeNext}>{next?`Up next · ${next.title}`:"Next product soon"}</span>
   </div>;
 }
 

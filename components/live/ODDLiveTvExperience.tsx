@@ -97,6 +97,9 @@ export function ODDLiveTvExperience({
   const offer=product?formatOffer(product):null;
   const onAir=show?.state==="live";
   const next=lineup?.products.find(item=>item.status==="next");
+  const waiting=!compact&&standby&&!onAir;
+  const preview=waiting?(next??lineup?.products.find(item=>item.status==="upcoming")):null;
+  const previewPhoto=httpsLink(preview?.image_url);
   const photos=[...new Set([product?.image_url,...(show?.media?.images??[])].map(httpsLink).filter((url):url is string=>Boolean(url)))];
   const affiliate=httpsLink(product?.affiliate_url);
   const insetVideo=httpsLink(show?.media?.video_url);
@@ -111,11 +114,11 @@ export function ODDLiveTvExperience({
   </>;
   return (
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
-      <div className={styles.broadcastLayout}>
+      <div className={`${styles.broadcastLayout}${waiting?` ${styles.waitingLayout}`:""}`}>
         <div className={styles.videoColumn}>
           <ODDLiveVideo market={market} showId={show?.show_id} embedUrl={embedUrl} reconnecting={reconnecting}
             onUnavailable={setVideoUnavailable}
-            stageContent={!compact&&standby&&!onAir?<LiveInterlude next={next}/>:null}>{displayControls}</ODDLiveVideo>
+            stageContent={waiting?<LiveInterlude/>:null}>{displayControls}</ODDLiveVideo>
         </div>
         <aside className={styles.onAir} aria-label="Live product information">
           <div className={styles.liveStatus}>
@@ -128,6 +131,15 @@ export function ODDLiveTvExperience({
             </span>:null}
             {show?<span className={styles.viewers}><LiveIcon name="viewers"/>{viewerCount}<span> watching</span></span>:null}
           </div>
+          {waiting?<section className={styles.waitingPreview} aria-label="Live lineup preview">
+            {preview?<>
+              <ProductGallery key={preview.id} photos={previewPhoto?[previewPhoto]:[]} title={preview.title}/>
+              <div className={styles.waitingDetails}>
+                <p className={styles.waitingLabel}>{next?"Up next":"In the lineup"}</p>
+                <h3 title={preview.title}>{preview.title}</h3>
+              </div>
+            </>:<p className={styles.waitingLabel}>Preparing the next product</p>}
+          </section>:null}
           {show?.state==="live"?<LiveClock key={show.show_id} start={show.start_at} end={show.end_at} serverNow={show.server_now}/>:null}
           {show?.state==="live"&&product?<OfferPrices offer={offer}/>:null}
           {compact&&onAir&&product?<section className={styles.miniProduct} aria-label="Featured product">

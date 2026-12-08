@@ -89,7 +89,30 @@
 .fullscreen .experience { width:100%; max-width:max(1000px,calc((100dvh - 64px) * 2.46)); margin:0 auto; }
 .interlude { position:absolute; inset:0; z-index:2; display:grid; place-items:center; overflow:hidden; background:#0f160f; pointer-events:none; }
 .interlude video { width:100%; height:100%; object-fit:cover; }
-.interludeNext { position:absolute; bottom:9%; left:10%; max-width:79%; padding:8px 12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-inline-start:3px solid var(--lime); background:#111b10ed; font-size:clamp(11px,1.85cqw,25px); font-weight:800; }
+.waitingLayout .onAir {
+  align-self:stretch;
+  grid-template-rows:auto 1fr;
+  padding:clamp(12px,1.65cqw,24px);
+  border-inline-start:1px solid #3d5334;
+  background:radial-gradient(ellipse at 100% 0%,#304c23,transparent 72%),#152113;
+}
+.waitingLayout .offlineBadge { background:#0f180de0; letter-spacing:.025em; font-size:clamp(11px,1.12cqw,16px); }
+.waitingPreview { display:grid; align-content:center; min-width:0; gap:clamp(9px,1.3cqw,20px); padding-block:10px; }
+.waitingPreview .onScreenImage { aspect-ratio:4/3; padding:7px; border-radius:10px; }
+.waitingDetails { min-width:0; }
+.waitingLabel { margin:0; color:var(--lime); font-size:clamp(10px,1.05cqw,15px); font-weight:800; }
+.waitingDetails h3 {
+  display:-webkit-box;
+  margin:5px 0 0;
+  overflow:hidden;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:3;
+  font-size:clamp(14px,1.7cqw,25px);
+  font-weight:800;
+  line-height:1.2;
+  overflow-wrap:anywhere;
+}
+.waitingLayout .streamNotice { z-index:3; top:auto; bottom:10px; transform:none; background:#101810e8; border-radius:6px; }
 .productInset { display:block; width:min(100%,320px); margin:8px auto; aspect-ratio:16/9; object-fit:contain; background:#0d130c; border:2px solid var(--lime); border-radius:9px; box-shadow:0 8px 25px #0009; pointer-events:none; }
 .stageTicker { display:flex; width:100%; min-height:25px; align-items:center; overflow:hidden; padding:0; border:0; border-block:1px solid #52664a; background:#101810; color:white; cursor:pointer; text-align:start; font-size:clamp(11px,1.35cqw,17px); font-weight:700; }
 .tickerBrand { padding:4px 8px; align-self:stretch; display:grid; place-items:center; background:var(--lime); color:var(--ink); font-weight:850; }
@@ -186,6 +209,19 @@
     white-space:nowrap;
   }
   .experience:not(.compact) .onScreenShop svg { display:none; }
+  .experience:not(.compact) .waitingLayout .onAir {
+    position:static;
+    display:grid;
+    gap:8px;
+    padding:10px 12px;
+    border-inline-start:0;
+    border-top:1px solid #3d5334;
+    pointer-events:auto;
+  }
+  .waitingPreview { grid-template-columns:auto minmax(0,1fr); align-items:center; gap:10px; padding:0; }
+  .experience:not(.compact) .waitingPreview .gallery { width:clamp(54px,16cqw,80px); }
+  .waitingPreview .onScreenImage { padding:4px; }
+  .waitingDetails h3 { -webkit-line-clamp:2; }
 }
 @media (max-width:819px) {
   .channel { padding:14px 10px 0; }
