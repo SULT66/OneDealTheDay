@@ -6,14 +6,16 @@ import { recordLiveTvEvent } from "@/lib/analyticsSession";
 import styles from "./ODDLiveChannel.module.css";
 
 /** Own the video element so landscape framing and audio controls stay usable. */
-export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId, reconnecting = false, onUnavailable }: {
+export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId, showStart, reconnecting = false, onUnavailable, onPresentationReady }: {
   embedUrl: string;
   market: string;
   showId?: number;
+  showStart?: string;
   children: ReactNode;
   stageContent?: ReactNode;
   reconnecting?: boolean;
   onUnavailable: (value: boolean) => void;
+  onPresentationReady: (showId: number) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);
@@ -24,6 +26,27 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
   const wasReconnecting = useRef(false);
   const viewerPaused = useRef(false);
   const livePosition = useRef<(() => number | null) | null>(null);
+  const playbackDate = useRef<(() => number | null) | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !showId || !ready || failed || reconnecting) return;
+    const start = Date.parse(showStart ?? "");
+    const reportPresentationReady = () => {
+      if (video.paused || video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      const date = playbackDate.current?.();
+      // When the HLS stream carries timestamps, wait for the actual media to reach this slot.
+      if (date != null && Number.isFinite(start) && date < start) return;
+      onPresentationReady(showId);
+    };
+    reportPresentationReady();
+    video.addEventListener("playing", reportPresentationReady);
+    video.addEventListener("timeupdate", reportPresentationReady);
+    return () => {
+      video.removeEventListener("playing", reportPresentationReady);
+      video.removeEventListener("timeupdate", reportPresentationReady);
+    };
+  }, [showId, showStart, ready, failed, reconnecting, onPresentationReady]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -61,6 +84,12 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
       if (hls) return hls.liveSyncPosition;
       const ranges = video.seekable;
       return ranges.length ? Math.max(ranges.start(ranges.length - 1), ranges.end(ranges.length - 1) - 3) : null;
+    };
+    playbackDate.current = () => {
+      if (hls) return hls.playingDate?.getTime() ?? null;
+      const nativeVideo = video as HTMLVideoElement & {getStartDate?: () => Date};
+      const origin = nativeVideo.getStartDate?.()?.getTime();
+      return origin != null && Number.isFinite(origin) ? origin + video.currentTime * 1000 : null;
     };
     const reportFailure = () => {
       if (disposed) return;
@@ -136,6 +165,7 @@ export function ODDLiveVideo({ embedUrl, children, stageContent, market, showId,
       window.clearTimeout(timeout);
       window.clearInterval(progressCheck);
       livePosition.current = null;
+      playbackDate.current = null;
       video.removeEventListener("loadeddata", markReady);
       video.removeEventListener("error", reportFailure);
       hls?.destroy();
