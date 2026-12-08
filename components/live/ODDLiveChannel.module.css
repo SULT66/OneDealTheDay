@@ -109,7 +109,7 @@
   border-inline-start:2px solid #647944;
   background:linear-gradient(90deg,#b6e350,#d9eda7 76%);
 }
-.interludeTitles { padding:0 10% 5%; }
+.interludeTitles { position:relative; padding:0 10% 5%; }
 .interludeTitles strong {
   display:block;
   margin-top:2cqw;
@@ -120,8 +120,12 @@
 }
 .interludeBrand { display:flex; align-items:center; gap:9px; font-size:clamp(11px,2.35cqw,24px); font-weight:800; }
 .interludeBrand img { display:block; width:clamp(17px,4.5cqw,42px); height:auto; }
+.interlude[data-visible="false"] { opacity:0; visibility:hidden; }
+.interludeCue { position:absolute; inset-inline-start:10%; top:calc(100% - 2cqw); display:flex; align-items:center; gap:9px; color:#27351c; font-size:clamp(11px,2.1cqw,22px); font-weight:800; }
+.interludeCue b { display:grid; place-items:center; width:1.7em; aspect-ratio:1; border-radius:50%; background:#26351c; color:#fff; font-variant-numeric:tabular-nums; }
 @media (prefers-reduced-motion:no-preference) {
   .interlude::before { animation:oddInterludeSweep 6s ease-in-out infinite; }
+  .interlude[data-visible="false"] { transition:opacity 240ms ease-out,visibility 0s linear 240ms; }
 }
 @keyframes oddInterludeSweep {
   0%,100% { transform:translateX(0) rotate(22deg); }

@@ -47,6 +47,40 @@ test("only active playback contributes to audience, buffering, and time; click a
   });
   assert.equal(snapshot.shows[0].peak, 2);
   assert.equal(snapshot.shows[0].watch_ms, 25000);
+  assert.equal(snapshot.shows[0].stalls, 1);
+});
+
+test("all-time audience deduplicates a tab across presentations and includes archived periods", context => {
+  const db = setup(context);
+  const earlier = now - 8 * 86_400_000;
+  db.prepare("INSERT INTO odd_live_sessions(market,show_id,sid,seen,played,watch_ms,clicks) VALUES(?,?,?,?,?,?,?)")
+    .run("us", 2, "a", earlier, 1, 3000, 1);
+  dashboard.recordEvent(db, {market:"us",showId:1,sid:"a",event:"playing",now});
+  dashboard.recordEvent(db, {market:"us",showId:1,sid:"b",event:"playing",now});
+  dashboard.recordEvent(db, {market:"us",showId:1,sid:"c",event:"iframe",now});
+  const output = dashboard.snapshot(db,{market:"us",timezone:"America/New_York",days:1,now:now+1000});
+  assert.equal(output.audience.viewers,2);
+  assert.deepEqual(output.audienceTotals,{viewers:2,plays:3,watch_ms:3000,clicks:1});
+});
+
+test("incident log pinpoints the show and elapsed time, and records a controller outage only once", context => {
+  const db = setup(context);
+  const last = now + 3000;
+  tv.setBroadcastDesired(db,"running",now);
+  tv.updateBroadcastHeartbeat(db,{state:"running"},last);
+  assert.equal(dashboard.recordControllerGap(db,last+29_999),false);
+  assert.equal(dashboard.recordControllerGap(db,last+35_000),true);
+  assert.equal(dashboard.recordControllerGap(db,last+45_000),false);
+  const previous=tv.getBroadcastControl(db,last+47_000);
+  const next=tv.updateBroadcastHeartbeat(db,{state:"starting",detail:"RTSP publisher missing; restarting host broadcaster"},last+47_000);
+  dashboard.recordControllerTransition(db,previous,next,last+47_000);
+  dashboard.recordIncident(db,"delivery_failed",last+50_000,{showId:1});
+  assert.equal(dashboard.recordIncident(db,"untrusted_reason",last+50_000,{showId:1}),false);
+  const output = dashboard.snapshot(db,{market:"us",timezone:"America/New_York",days:1,now:last+51_000});
+  assert.deepEqual(output.incidents.map(i=>[i.kind,i.show_id,i.phase,i.elapsed_ms]),[
+    ["delivery_failed",1,"on_air",53000],["publisher_missing",1,"on_air",50000],["controller_offline",1,"on_air",33000],
+  ]);
+  assert.match(output.incidents[2].message,/cause.*unknown/);
 });
 
 test("confirmation acceptance is separate from subscription and telemetry omits unsupported values", context => {

@@ -34,6 +34,8 @@ export function ODDLiveTvExperience({
   const [reconnecting,setReconnecting]=useState(false);
   const [videoUnavailable,setVideoUnavailable]=useState(false);
   const [presentationId,setPresentationId]=useState<number|null>(null);
+  const [upcomingStart,setUpcomingStart]=useState<string>();
+  const [countdown,setCountdown]=useState<number|null>(null);
   const [viewerCount,setViewerCount]=useState(0);
   const [lineup,setLineup]=useState<LiveLineup|null>(null);
   const refreshing=useRef(false);
@@ -51,11 +53,12 @@ export function ODDLiveTvExperience({
     try {
       const current=await fetch("/api/odd-tv/live?market="+encodeURIComponent(market),{cache:"no-store"}).catch(()=>null);
       if(!current?.ok){setReconnecting(true);setLoading(false);return;}
-      const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean;reconnecting?:boolean;lineup?:LiveLineup|null}|null;
+      const data=(await current.json().catch(()=>null)) as {show?:Show|null;standby?:boolean;reconnecting?:boolean;lineup?:LiveLineup|null;upcoming_start_at?:string|null}|null;
       if(!data){setReconnecting(true);setLoading(false);return;}
       if(data.show?.state==="live"||data.standby)seenShow.current=true;
-      if(data.show===null&&!data.standby&&seenShow.current)endCallback.current?.();
+      if(data.show===null&&!data.standby&&!data.upcoming_start_at&&seenShow.current)endCallback.current?.();
       setShow(data.show||null);
+      setUpcomingStart(data.upcoming_start_at??undefined);
       setStandby(Boolean(data.standby));
       setReconnecting(Boolean(data.reconnecting));
       setViewerCount(Number(data.show?.viewer_count)||0);
@@ -105,7 +108,8 @@ export function ODDLiveTvExperience({
   const live=show?.state==="live";
   const onAir=live&&show.show_id===presentationId&&!reconnecting&&!videoUnavailable;
   const next=lineup?.products.find(item=>item.status==="next");
-  const waiting=!compact&&!onAir&&(loading||live||standby||reconnecting||videoUnavailable);
+  const waiting=!compact&&!onAir&&(loading||live||standby||reconnecting||videoUnavailable||!!upcomingStart);
+  const starting=waiting&&!reconnecting&&!videoUnavailable&&(!!upcomingStart||live);
   const preview=waiting?(product??next??lineup?.products.find(item=>item.status==="upcoming")):null;
   const previewPhoto=httpsLink(preview?.image_url);
   const photos=[...new Set([product?.image_url,...(show?.media?.images??[])].map(httpsLink).filter((url):url is string=>Boolean(url)))];
@@ -124,14 +128,14 @@ export function ODDLiveTvExperience({
     <div className={[styles.experience,compact?styles.compact:""].join(" ")}>
       <div className={`${styles.broadcastLayout}${waiting?` ${styles.waitingLayout}`:""}`}>
         <div className={styles.videoColumn}>
-          <ODDLiveVideo market={market} showId={show?.show_id} showStart={show?.start_at} embedUrl={embedUrl} reconnecting={reconnecting}
-            onUnavailable={updateAvailability} onPresentationReady={setPresentationId}
-            stageContent={waiting?<LiveInterlude/>:null}>{displayControls}</ODDLiveVideo>
+          <ODDLiveVideo market={market} showId={show?.show_id} showStart={show?.start_at??upcomingStart} embedUrl={embedUrl} reconnecting={reconnecting}
+            onUnavailable={updateAvailability} onPresentationReady={setPresentationId} onCountdown={setCountdown}
+            stageContent={!compact&&(waiting||onAir)?<LiveInterlude visible={waiting} starting={starting} countdown={countdown}/>:null}>{displayControls}</ODDLiveVideo>
         </div>
         <aside className={styles.onAir} aria-label="Live product information">
           <div className={styles.liveStatus}>
             <span role="status" className={onAir&&!reconnecting&&!videoUnavailable?styles.liveBadge:styles.offlineBadge}>
-              <span className={styles.statusDot} aria-hidden="true"/>{loading?"Connecting…":reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":live?"Starting presentation…":standby?"Next product soon":"Standby"}
+              <span className={styles.statusDot} aria-hidden="true"/>{loading?"Connecting…":reconnecting||videoUnavailable?"Reconnecting…":onAir?"LIVE":starting?"Chloe is coming up":standby?"Next product soon":"Standby"}
             </span>
             {onAir&&show.rotation?<span className={styles.productPosition}>
               <span className={styles.positionFull}>Product {show.rotation.product_index} of {show.rotation.product_count}</span>
