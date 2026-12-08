@@ -22,21 +22,32 @@ HOST = ROOT / "output" / "odd-live-host"
 HEADER = struct.Struct("!III")
 
 RAW_ENCODER = '''
+_raw_batch_executor = None
+
+
 def _raw_prefetch_batches(batches):
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    global _raw_batch_executor
+    if _raw_batch_executor is None:
+        # Keep CUDA's thread-local state warm across clips in this renderer.
+        _raw_batch_executor = ThreadPoolExecutor(max_workers=1)
 
     def fetch():
         with torch.no_grad():
             return next(batches, None)
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        pending = executor.submit(fetch)
+    pending = _raw_batch_executor.submit(fetch)
+    try:
         while True:
             decoded = pending.result()
             if decoded is None:
                 return
-            pending = executor.submit(fetch)
+            pending = _raw_batch_executor.submit(fetch)
             yield decoded
+    finally:
+        if not pending.cancel():
+            wait((pending,))
 
 
 def encode_speech_clip(avatar, audio_path, output_path, fps):
