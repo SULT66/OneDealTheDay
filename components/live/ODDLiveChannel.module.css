@@ -120,6 +120,13 @@
 }
 .interludeBrand { display:flex; align-items:center; gap:9px; font-size:clamp(11px,2.35cqw,24px); font-weight:800; }
 .interludeBrand img { display:block; width:clamp(17px,4.5cqw,42px); height:auto; }
+@media (prefers-reduced-motion:no-preference) {
+  .interlude::before { animation:oddInterludeSweep 6s ease-in-out infinite; }
+}
+@keyframes oddInterludeSweep {
+  0%,100% { transform:translateX(0) rotate(22deg); }
+  50% { transform:translateX(3cqw) rotate(22deg); }
+}
 .waitingLayout .onAir {
   align-self:stretch;
   grid-template-rows:auto 1fr;
@@ -157,6 +164,15 @@
 }
 .waitingSkeleton span:last-child { width:42%; }
 .waitingLayout .streamNotice { z-index:3; top:auto; bottom:8px; transform:none; background:#fffdf7ef; color:#26331e; border:1px solid #c7d1bc; border-radius:6px; }
+@container (min-width:740px) {
+  .waitingLayout .videoColumn { display:contents; }
+  .waitingLayout .stage { grid-area:1 / 1; align-self:stretch; }
+  .waitingLayout .onAir { grid-area:1 / 2; }
+  .waitingLayout .toolbar {
+    grid-area:2 / 1 / auto / -1;
+    padding-inline-end:calc(28% + clamp(8px,.85cqw,22px));
+  }
+}
 .productInset { display:block; width:min(100%,320px); margin:8px auto; aspect-ratio:16/9; object-fit:contain; background:#0d130c; border:2px solid var(--lime); border-radius:9px; box-shadow:0 8px 25px #0009; pointer-events:none; }
 .stageTicker { display:flex; width:100%; min-height:25px; align-items:center; overflow:hidden; padding:0; border:0; border-block:1px solid #52664a; background:#101810; color:white; cursor:pointer; text-align:start; font-size:clamp(11px,1.35cqw,17px); font-weight:700; }
 .tickerBrand { padding:4px 8px; align-self:stretch; display:grid; place-items:center; background:var(--lime); color:var(--ink); font-weight:850; }
