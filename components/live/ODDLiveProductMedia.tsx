@@ -73,9 +73,13 @@ export function ProductInset({url,title,start,serverNow,cue}:{url:string;title:s
 
 export function LiveInterlude() {
   return <div className={styles.interlude} aria-hidden="true">
-    <span className={styles.interludeBrand}>OneDaily<span>Drop</span></span>
-    <video src="/media/odd-live-transition.mp4" autoPlay muted playsInline preload="auto"
-      onLoadedData={event=>{event.currentTarget.dataset.ready="true";}}/>
+    <div className={styles.interludeTitles}>
+      <div className={styles.interludeBrand}>
+        <img src="/brand/onedailydrop-tag-v2.webp" alt="" width={40} height={48}/>
+        <span>OneDailyDrop</span>
+      </div>
+      <strong>Live Drop</strong>
+    </div>
   </div>;
 }
 
