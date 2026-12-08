@@ -17,6 +17,7 @@ function init(db, now = Date.now()) {
       PRIMARY KEY (market, show_id, sid)
     );
     CREATE INDEX IF NOT EXISTS odd_live_sessions_recent ON odd_live_sessions(market, show_id, pulse);
+    CREATE INDEX IF NOT EXISTS odd_live_sessions_audience ON odd_live_sessions(sid) WHERE show_id>0 AND played=1;
     CREATE TABLE IF NOT EXISTS odd_live_peak (show_id INTEGER PRIMARY KEY, viewers INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS odd_live_diana (
       ts INTEGER PRIMARY KEY, state TEXT NOT NULL, detail TEXT NOT NULL, sample TEXT NOT NULL
@@ -180,6 +181,8 @@ function snapshot(db, { market, timezone, days, now = Date.now() }) {
     COALESCE(SUM(watch_ms),0) AS watch_ms,
     COALESCE(SUM(clicks),0) AS clicks
     FROM odd_live_sessions WHERE market=? AND show_id>0`).get(market);
+  const viewersAllMarkets = db.prepare(`SELECT COUNT(DISTINCT sid) AS n FROM odd_live_sessions
+    WHERE show_id>0 AND played=1`).get().n;
   const live = show ? db.prepare("SELECT COUNT(*) AS n FROM odd_live_sessions WHERE market=? AND show_id=? AND pulse>=?")
     .get(market, show.show_id, now - ACTIVE_MS).n : 0;
   const peak = db.prepare(`
@@ -226,7 +229,8 @@ function snapshot(db, { market, timezone, days, now = Date.now() }) {
   return {
     now, since: Math.max(since, measurementSince), measurementSince, control, current,
     rotation: rotationStatus.market === market ? rotationStatus : null,
-    audience: {...counts, visitors, live, peak}, audienceTotals, incidents, shows, subscriptions: {...signups,...subscribers}, mail, diana,
+    audience: {...counts, visitors, live, peak}, audienceTotals: {...audienceTotals, viewersAllMarkets},
+    incidents, shows, subscriptions: {...signups,...subscribers}, mail, diana,
   };
 }
 

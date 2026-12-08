@@ -55,12 +55,15 @@ test("all-time audience deduplicates a tab across presentations and includes arc
   const earlier = now - 8 * 86_400_000;
   db.prepare("INSERT INTO odd_live_sessions(market,show_id,sid,seen,played,watch_ms,clicks) VALUES(?,?,?,?,?,?,?)")
     .run("us", 2, "a", earlier, 1, 3000, 1);
+  const crossMarket = db.prepare("INSERT INTO odd_live_sessions(market,show_id,sid,seen,played) VALUES('ca',3,?,?,1)");
+  crossMarket.run("a",now);
+  crossMarket.run("d",now);
   dashboard.recordEvent(db, {market:"us",showId:1,sid:"a",event:"playing",now});
   dashboard.recordEvent(db, {market:"us",showId:1,sid:"b",event:"playing",now});
   dashboard.recordEvent(db, {market:"us",showId:1,sid:"c",event:"iframe",now});
   const output = dashboard.snapshot(db,{market:"us",timezone:"America/New_York",days:1,now:now+1000});
   assert.equal(output.audience.viewers,2);
-  assert.deepEqual(output.audienceTotals,{viewers:2,plays:3,watch_ms:3000,clicks:1});
+  assert.deepEqual(output.audienceTotals,{viewers:2,plays:3,watch_ms:3000,clicks:1,viewersAllMarkets:3});
 });
 
 test("incident log pinpoints the show and elapsed time, and records a controller outage only once", context => {

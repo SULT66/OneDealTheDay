@@ -17,7 +17,7 @@ type Dashboard = {
   current: { id: number; title: string | null; end: string | null; phase: string; position: Position | null; error?: string } | null;
   rotation: { enabled: boolean; day: string; selected: number; scripted: number; started: number; aired?: number; detail: string } | null;
   audience: { visitors: number; live: number; peak: number | null; viewers: number; unverified: number; watch_ms: number; clicks: number; stalls: number };
-  audienceTotals: { viewers: number; plays: number; watch_ms: number; clicks: number };
+  audienceTotals: { viewers: number; viewersAllMarkets: number; plays: number; watch_ms: number; clicks: number };
   incidents: { key: string; ts: number; show_id: number | null; title: string | null; phase: string; elapsed_ms: number | null; message: string }[];
   subscriptions: { active: number; opted_out: number; new_opt_ins: number; attempts: number; accepted: number };
   mail: { ts: number; show_id: number | null; recipient: string; accepted: number }[];
@@ -145,6 +145,7 @@ export function LiveDashboard({ adminKey, active }: { adminKey: string; active: 
         <p>Since {at(data.measurementSince, timezone, true)} for this market. Counts use anonymous browser tabs.</p>
         <div className={styles.metrics}>
           <Metric label="Unique viewing sessions" value={num(data.audienceTotals.viewers)} note="One count per tab across products" />
+          <Metric label="Across all markets" value={num(data.audienceTotals.viewersAllMarkets)} note="Unique viewing sessions" />
           <Metric label="Product presentations watched" value={num(data.audienceTotals.plays)} note="One count per tab per presentation" />
           <Metric label="Total watch time" value={duration(data.audienceTotals.watch_ms)} />
           <Metric label="Shop clicks" value={num(data.audienceTotals.clicks)} />
