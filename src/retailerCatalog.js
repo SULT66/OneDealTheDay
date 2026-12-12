@@ -320,6 +320,21 @@ const RETAILERS = Object.freeze([
     feedPolicy:{spreadAcrossFeed:true, excludeTitleTerms:["gift card", "purchase protection", "custom payment", "price difference"]}
   },
   {
+    id:"simpletics", name:"Simpletics", network:"Awin", markets:["us"],
+    storefrontHost:"simpletics.com", awinFeedId:"F3216", maxCatalogProducts:50,
+    feedPolicy:{spreadAcrossFeed:true, excludeTitleTerms:["gift card", "purchase protection", "custom payment", "not sold separately"]}
+  },
+  {
+    id:"comenii", name:"COMENII", network:"Awin", markets:["us"],
+    storefrontHost:"comenii.com", awinFeedId:"104483", awinFeedFormat:"legacy", maxCatalogProducts:50,
+    feedPolicy:{spreadAcrossFeed:true, excludeTitleTerms:["gift card", "purchase protection", "custom payment", "not sold separately"]}
+  },
+  {
+    id:"earthkind", name:"EarthKind", network:"Awin", markets:["us"],
+    storefrontHost:"earthkind.com", awinFeedId:"F5462", maxCatalogProducts:50,
+    feedPolicy:{spreadAcrossFeed:true, excludeTitleTerms:["gift card", "purchase protection", "custom payment", "not sold separately"]}
+  },
+  {
     // Joined, but absent from the publisher's available feed list. Keep opt-in
     // until Awin grants feed access; never guess a feed ID or use a US feed.
     id:"lunzo", name:"Lunzo DE", network:"Awin", markets:["de"],
