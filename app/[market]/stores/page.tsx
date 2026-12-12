@@ -6,6 +6,19 @@ import { getConnectedShops, getMarket } from "@/lib/catalog";
 import { Prose } from "@/components/site/Prose";
 import { StoreMarquee } from "@/components/site/StoreMarquee";
 
+const usStoreLinks = [
+  {
+    retailer: "Cozeware", listings: 0, host: "cozeware.com",
+    href: "https://www.awin1.com/cread.php?awinmid=123618&awinaffid=3018019&clickref=odd-store&ued=https%3A%2F%2Fwww.cozeware.com%2F",
+    note: "Visit Cozeware directly to browse its products. Individual Cozeware products are not yet listed on OneDailyDrop.",
+  },
+  {
+    retailer: "EarthKind", listings: 0, host: "earthkind.com",
+    href: "https://www.awin1.com/cread.php?awinmid=131198&awinaffid=3018019&clickref=odd-store&ued=https%3A%2F%2Fwww.earthkind.com%2F",
+    note: "Visit EarthKind to find retailers near you. There are currently no EarthKind product listings on OneDailyDrop.",
+  },
+];
+
 /**
  * Who OneDailyDrop is actually connected to.
  *
@@ -47,6 +60,10 @@ export default async function StoresPage({
   const info = getMarket(market);
   const [shops, language] = await Promise.all([getConnectedShops(market), getLanguage(market)]);
   const total = shops.reduce((sum, shop) => sum + shop.listings, 0);
+  const listedRetailers = new Set(shops.map((shop) => shop.retailer.toLowerCase()));
+  const storeLinks = market === "us"
+    ? usStoreLinks.filter((shop) => !listedRetailers.has(shop.retailer.toLowerCase()))
+    : [];
 
   /*
    * Amazon sits among the others, and behaves like them: the tile goes out to
@@ -62,12 +79,7 @@ export default async function StoresPage({
   const tiles = [
     ...shops,
     { retailer: "Amazon", listings: 0, host: "amazon.com", href: `/${market}/amazon/go/store` },
-    ...(market === "us" && !shops.some((shop) => shop.retailer.toLowerCase() === "cozeware")
-      ? [{
-          retailer: "Cozeware", listings: 0, host: "cozeware.com",
-          href: "https://www.awin1.com/cread.php?awinmid=123618&awinaffid=3018019&clickref=odd-store&ued=https%3A%2F%2Fwww.cozeware.com%2F",
-        }]
-      : []),
+    ...storeLinks,
   ];
 
   if (language === "es") {
@@ -92,12 +104,9 @@ export default async function StoresPage({
 
       <StoreMarquee market={market} shops={tiles} />
 
-      {market === "us" && !shops.some((shop) => shop.retailer.toLowerCase() === "cozeware") && (
-        <p className="text-sm text-fg-muted">
-          Visit Cozeware directly to browse its products. Individual Cozeware
-          products are not yet listed on OneDailyDrop.
-        </p>
-      )}
+      {storeLinks.map((shop) => (
+        <p key={shop.retailer} className="text-sm text-fg-muted">{shop.note}</p>
+      ))}
 
       {/* Required, and kept to one sentence. The FTC asks for a disclosure a
           visitor can find near the links it describes, and an affiliate manager
